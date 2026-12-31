@@ -12,6 +12,7 @@ randroid-ui = { path = "../../crates/randroid-ui" }
 
 [package.metadata.randroid]
 label = "Chat"
+icon = "icon.png"
 permissions = ["location", "notifications", "vibrate", "internet", "network", "bluetooth"]
 
 [workspace]

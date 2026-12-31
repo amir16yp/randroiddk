@@ -38,15 +38,15 @@ impl Pool {
     }
 }
 
-fn u16le(out: &mut Vec<u8>, v: u16) {
+pub(crate) fn u16le(out: &mut Vec<u8>, v: u16) {
     out.extend_from_slice(&v.to_le_bytes());
 }
 
-fn u32le(out: &mut Vec<u8>, v: u32) {
+pub(crate) fn u32le(out: &mut Vec<u8>, v: u32) {
     out.extend_from_slice(&v.to_le_bytes());
 }
 
-fn chunk(kind: u16, header: u16, body: &[u8]) -> Vec<u8> {
+pub(crate) fn chunk(kind: u16, header: u16, body: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     u16le(&mut out, kind);
     u16le(&mut out, header);
@@ -115,6 +115,29 @@ fn element(e: &Element, pool: &mut Pool, out: &mut Vec<u8>) {
     out.extend(node(0x0103, &[u32::MAX, name]));
 }
 
+/// A string pool chunk, in UTF-16.
+pub(crate) fn strings(all: &[String]) -> Vec<u8> {
+    let mut offsets = Vec::new();
+    let mut data = Vec::new();
+    for s in all {
+        u32le(&mut offsets, data.len() as u32);
+        let units: Vec<u16> = s.encode_utf16().collect();
+        u16le(&mut data, units.len() as u16);
+        units.iter().for_each(|u| u16le(&mut data, *u));
+        u16le(&mut data, 0);
+    }
+    data.resize(data.len().next_multiple_of(4), 0);
+    let mut body = Vec::new();
+    u32le(&mut body, all.len() as u32);
+    u32le(&mut body, 0); // styles
+    u32le(&mut body, 0); // flags: UTF-16
+    u32le(&mut body, 28 + offsets.len() as u32);
+    u32le(&mut body, 0);
+    body.extend(offsets);
+    body.extend(data);
+    chunk(0x0001, 28, &body)
+}
+
 pub fn encode(root: &Element) -> Vec<u8> {
     // Attribute names must lead the string pool, parallel to the resource map.
     let mut ids = Vec::new();
@@ -127,29 +150,10 @@ pub fn encode(root: &Element) -> Vec<u8> {
     element(root, &mut pool, &mut tree);
     tree.extend(node(0x0101, &[prefix, uri]));
 
-    let mut offsets = Vec::new();
-    let mut data = Vec::new();
-    for s in &pool.0 {
-        u32le(&mut offsets, data.len() as u32);
-        let units: Vec<u16> = s.encode_utf16().collect();
-        u16le(&mut data, units.len() as u16);
-        units.iter().for_each(|u| u16le(&mut data, *u));
-        u16le(&mut data, 0);
-    }
-    data.resize(data.len().next_multiple_of(4), 0);
-    let mut strings = Vec::new();
-    u32le(&mut strings, pool.0.len() as u32);
-    u32le(&mut strings, 0); // styles
-    u32le(&mut strings, 0); // flags: UTF-16
-    u32le(&mut strings, 28 + offsets.len() as u32);
-    u32le(&mut strings, 0);
-    strings.extend(offsets);
-    strings.extend(data);
-
     let mut map = Vec::new();
     ids.iter().for_each(|(id, _)| u32le(&mut map, *id));
 
-    let mut body = chunk(0x0001, 28, &strings);
+    let mut body = strings(&pool.0);
     body.extend(chunk(0x0180, 8, &map));
     body.extend(tree);
     chunk(0x0003, 8, &body)

@@ -116,6 +116,32 @@ fn content_digest(sections: [&[u8]; 3]) -> Vec<u8> {
     digest(&SHA256, &top).as_ref().to_vec()
 }
 
+fn generate(name: &str) -> Result<(KeyPair, rcgen::Certificate)> {
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+    let mut params = CertificateParams::default();
+    params.distinguished_name.push(DnType::CommonName, name);
+    params.not_after = rcgen::date_time_ymd(2060, 1, 1);
+    let cert = params.self_signed(&key)?;
+    Ok((key, cert))
+}
+
+/// Never overwrites: a lost key cannot be made again.
+fn write_secret(path: &Path, text: &str) -> Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path).with_context(|| format!("creating {}", path.display()))?;
+    std::io::Write::write_all(&mut file, text.as_bytes())?;
+    Ok(())
+}
+
+/// Writes a new release key and its certificate to one file.
+pub fn create_key(path: &Path, name: &str) -> Result<()> {
+    let (key, cert) = generate(name)?;
+    write_secret(path, &(key.serialize_pem() + &cert.pem()))
+}
+
 pub struct Signer {
     key: KeyPair,
     cert: Vec<u8>,
@@ -125,26 +151,27 @@ impl Signer {
     /// Loads the key in `dir`, creating one on first use. Reusing it matters:
     /// Android only lets an update install over an app signed by the same key.
     pub fn load_or_create(dir: &Path) -> Result<Self> {
-        let key_path = dir.join("debug.key.pem");
+        let path = dir.join("debug.key.pem");
         let cert_path = dir.join("debug.cert.der");
-        if key_path.exists() {
-            let key = KeyPair::from_pem(&fs::read_to_string(&key_path)?)?;
+        if path.exists() {
+            let key = KeyPair::from_pem(&fs::read_to_string(&path)?)?;
             let cert = fs::read(&cert_path).context("signing certificate is missing")?;
             return Ok(Self { key, cert });
         }
         fs::create_dir_all(dir)?;
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
-        let mut params = CertificateParams::default();
-        params.distinguished_name.push(DnType::CommonName, "randroid debug");
-        params.not_after = rcgen::date_time_ymd(2060, 1, 1);
-        let cert = params.self_signed(&key)?.der().to_vec();
+        let (key, cert) = generate("randroid debug")?;
+        fs::write(&cert_path, cert.der())?;
+        write_secret(&path, &key.serialize_pem())?;
+        Ok(Self { key, cert: cert.der().to_vec() })
+    }
 
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        fs::write(&cert_path, &cert)?;
-        std::io::Write::write_all(&mut options.open(&key_path)?, key.serialize_pem().as_bytes())?;
+    /// A release key made by [`create_key`].
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = fs::read_to_string(path).with_context(|| format!("reading key {}", path.display()))?;
+        let blocks = pem::parse_many(&text).context("not a PEM key file")?;
+        let find = |tag: &str| blocks.iter().find(|b| b.tag() == tag).with_context(|| format!("no {tag} in the key file"));
+        let key = KeyPair::from_pem(&pem::encode(find("PRIVATE KEY")?))?;
+        let cert = find("CERTIFICATE")?.contents().to_vec();
         Ok(Self { key, cert })
     }
 

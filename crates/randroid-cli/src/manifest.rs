@@ -12,6 +12,8 @@ pub struct App {
     pub permissions: Vec<String>,
     /// Allows unencrypted `http://`.
     pub cleartext: bool,
+    /// PNG data.
+    pub icon: Option<Vec<u8>>,
 }
 
 fn android(id: u32, name: &'static str, value: Value) -> Attr {
@@ -56,7 +58,7 @@ pub fn build(app: &App) -> Vec<u8> {
             ),
         ],
     );
-    let application = el(
+    let mut application = el(
         "application",
         vec![
             // @android:style/Theme.NoTitleBar.Fullscreen
@@ -69,6 +71,9 @@ pub fn build(app: &App) -> Vec<u8> {
         ],
         vec![activity],
     );
+    if app.icon.is_some() {
+        application.attrs.push(android(0x0101_0002, "icon", Value::Ref(crate::arsc::ICON_ID)));
+    }
     let uses_sdk = el(
         "uses-sdk",
         vec![

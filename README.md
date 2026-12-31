@@ -200,6 +200,7 @@ where it is.
 
 - `randroid build [--release] [--abi arm64|x86_64]...`
 - `randroid run [--device <serial|host:port>]`
+- `randroid export [--key <file>] [--out <dir>]` and `randroid keygen <file>`
 - `randroid pack --name demo main.c lib.a` builds from C, C++ or LLVM output;
   see below.
 - `radb devices | install | shell | logcat` (`cargo install --path crates/randroid-adb`)
@@ -236,6 +237,29 @@ system headers. To bring your own `ANativeActivity_onCreate` instead, add
 `--bare`. Other languages can emit objects for `aarch64-linux-android` and
 declare the same functions. See [`examples/c-demo`](examples/c-demo/main.c).
 
+## Icon, export and release signing
+
+```toml
+[package.metadata.randroid]
+icon = "icon.png"               # square PNG, 192 px is ideal
+signing-key = "../release.pem"  # optional; used by export
+```
+
+```bash
+randroid keygen release.pem
+```
+
+```bash
+randroid export --key release.pem
+```
+
+`export` writes `dist/<name>-<version>.apk`, not debuggable. Without a key it
+uses the debug key and says so. `--key` or `RANDROID_KEY` also work. For `pack`,
+use `--icon`, `--key` and `--release`.
+
+Android only installs an update signed with the same key, so back the file up.
+It is not password protected; keep it out of git.
+
 ## Keys
 
 `~/.randroid/` holds a debug signing key and an adb key, created on first use.
@@ -249,7 +273,8 @@ Android only updates an app signed with the same key.
 - No gamepad, audio, camera or sensor helpers.
 - No Bluetooth LE or scanning for new devices (both need Java callback classes).
 - HTTP responses arrive whole, up to 32 MB; no streaming or WebSockets.
-- No app icons or other resources, no Play Store (AAB) output.
+- One bitmap app icon (no adaptive icon), no other resources, no Play Store (AAB)
+  output.
 - Apps draw under the system bars; `App::metrics` reports the insets, which the
   GUI applies for you.
 - C and C++ get no system headers, and C++ has no standard library.

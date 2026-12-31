@@ -1,4 +1,5 @@
 mod apk;
+mod arsc;
 mod axml;
 mod manifest;
 mod stubs;
@@ -21,11 +22,16 @@ USAGE:
   randroid new <name>              create a new app
   randroid build [options]         build and sign an APK from a Cargo project
   randroid run [options]           build, install and launch on a device
+  randroid export [options]        build a release APK to hand out, in dist/
+  randroid keygen <file>           make a release signing key
   randroid pack [options] <file>.. build C, C++ or LLVM IR / objects into an APK
 
 OPTIONS:
   --abi arm64|x86_64   target ABI (repeatable; default arm64)
   --release            optimised, non-debuggable build
+  --key <file>         sign with this release key (also RANDROID_KEY)
+  --out <dir>          (export) where to put the APK; default: dist
+  --icon <png>         (pack) app icon, square, 192 px or more
   --name <name>        (pack) app name
   --package <id>       (pack) application id
   --permission <name>  (pack) repeatable, e.g. internet, vibrate, location
@@ -45,6 +51,9 @@ struct Options {
     cleartext: bool,
     bare: bool,
     run: bool,
+    key: Option<String>,
+    out: Option<String>,
+    icon: Option<String>,
     inputs: Vec<String>,
 }
 
@@ -58,6 +67,9 @@ fn parse(args: &[String]) -> Result<Options> {
             "--cleartext" => o.cleartext = true,
             "--bare" => o.bare = true,
             "--run" => o.run = true,
+            "--key" => o.key = Some(value()?),
+            "--out" => o.out = Some(value()?),
+            "--icon" => o.icon = Some(value()?),
             "--permission" => o.permissions.extend(randroid::permission_names(&value()?)),
             "--abi" => o.abis.push(Abi::parse(&value()?)?),
             "--name" => o.name = Some(value()?),
@@ -144,11 +156,38 @@ fn config_dir() -> Result<PathBuf> {
     Ok(Path::new(&home).join(".randroid"))
 }
 
-fn package_apk(app: &manifest::App, libs: &[(Abi, PathBuf)], out: &Path) -> Result<()> {
+/// Reads and checks an app icon.
+fn icon(path: &Path) -> Result<Vec<u8>> {
+    let data = fs::read(path).with_context(|| format!("reading icon {}", path.display()))?;
+    let (w, h) = arsc::icon_size(&data).context("the icon must be a PNG")?;
+    if w != h || !(48..=1024).contains(&w) {
+        bail!("the icon must be square and 48 to 1024 px (192 is ideal), not {w}x{h}");
+    }
+    Ok(data)
+}
+
+/// The release key if one was given, else the debug key.
+fn signer(key: Option<&Path>) -> Result<apk::Signer> {
+    match key {
+        Some(path) => apk::Signer::load(path),
+        None => apk::Signer::load_or_create(&config_dir()?),
+    }
+}
+
+/// `--key`, then `RANDROID_KEY`.
+fn given_key(o: &Options) -> Option<PathBuf> {
+    o.key.clone().map(PathBuf::from).or_else(|| env::var_os("RANDROID_KEY").map(PathBuf::from))
+}
+
+fn package_apk(app: &manifest::App, libs: &[(Abi, PathBuf)], key: Option<&Path>, out: &Path) -> Result<()> {
     let mut entries = vec![apk::Entry {
         name: "AndroidManifest.xml".into(),
         data: manifest::build(app),
     }];
+    if let Some(data) = &app.icon {
+        entries.push(apk::Entry { name: "resources.arsc".into(), data: arsc::icon_table(&app.package) });
+        entries.push(apk::Entry { name: arsc::ICON_PATH.into(), data: data.clone() });
+    }
     for (abi, path) in libs {
         entries.push(apk::Entry {
             name: format!("lib/{}/lib{}.so", abi.dir(), app.lib_name),
@@ -156,7 +195,7 @@ fn package_apk(app: &manifest::App, libs: &[(Abi, PathBuf)], out: &Path) -> Resu
         });
     }
     fs::create_dir_all(out.parent().unwrap_or(Path::new(".")))?;
-    fs::write(out, apk::build(&entries, &apk::Signer::load_or_create(&config_dir()?)?)?)?;
+    fs::write(out, apk::build(&entries, &signer(key)?)?)?;
     println!("    APK {}", out.display());
     Ok(())
 }
@@ -196,6 +235,7 @@ fn project() -> Result<(manifest::App, PathBuf)> {
             .flat_map(randroid::permission_names)
             .collect(),
         cleartext: cfg["cleartext"].as_bool().unwrap_or(false),
+        icon: cfg["icon"].as_str().map(|p| icon(Path::new(p))).transpose()?,
         lib_name,
     };
     let target = PathBuf::from(meta["target_directory"].as_str().context("no target directory")?);
@@ -212,8 +252,52 @@ fn build(o: &Options) -> Result<(manifest::App, PathBuf)> {
     }
     let profile = if o.release { "release" } else { "debug" };
     let out = work.join(profile).join(format!("{}.apk", app.lib_name));
-    package_apk(&app, &libs, &out)?;
+    package_apk(&app, &libs, given_key(o).as_deref(), &out)?;
     Ok((app, out))
+}
+
+/// A release build under a name fit to share.
+fn export(mut o: Options) -> Result<()> {
+    o.release = true;
+    // `signing-key` in Cargo.toml counts only here, so `run` keeps the debug key.
+    if given_key(&o).is_none() {
+        o.key = signing_key()?;
+    }
+    let debug_signed = given_key(&o).is_none();
+    let (app, apk) = build(&o)?;
+    let folder = PathBuf::from(o.out.as_deref().unwrap_or("dist"));
+    fs::create_dir_all(&folder)?;
+    let out = folder.join(format!("{}-{}.apk", app.lib_name, app.version_name));
+    fs::copy(&apk, &out)?;
+    println!(" Export {}", out.display());
+    if debug_signed {
+        println!(
+            "warning: signed with this computer's debug key. For an app you will update, \
+             run `randroid keygen release.pem` and pass --key release.pem"
+        );
+    }
+    Ok(())
+}
+
+/// `signing-key` from the `Cargo.toml` here.
+fn signing_key() -> Result<Option<String>> {
+    let out = Command::new("cargo").args(["metadata", "--no-deps", "--format-version=1"]).output()?;
+    let meta: Value = serde_json::from_slice(&out.stdout).context("cargo metadata failed")?;
+    let here = env::current_dir()?.join("Cargo.toml").canonicalize().context("no Cargo.toml here")?;
+    Ok(meta["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["manifest_path"].as_str().and_then(|m| Path::new(m).canonicalize().ok()) == Some(here.clone()))
+        .and_then(|p| p["metadata"]["randroid"]["signing-key"].as_str())
+        .map(String::from))
+}
+
+fn keygen(o: &Options) -> Result<()> {
+    let [path] = &o.inputs[..] else { bail!("usage: randroid keygen <file>") };
+    apk::create_key(Path::new(path), "randroid release")?;
+    println!("Created {path}. Back it up and keep it out of git: without it you cannot update your app.");
+    Ok(())
 }
 
 /// Compiles C, C++, assembly and LLVM IR; objects and libraries pass through.
@@ -309,10 +393,11 @@ fn pack(o: &Options) -> Result<()> {
         debuggable: !o.release,
         permissions: o.permissions.clone(),
         cleartext: o.cleartext,
+        icon: o.icon.as_deref().map(|p| icon(Path::new(p))).transpose()?,
         lib_name: name.clone(),
     };
     let apk = work.join(format!("{name}.apk"));
-    package_apk(&app, &[(abi, so)], &apk)?;
+    package_apk(&app, &[(abi, so)], given_key(o).as_deref(), &apk)?;
     if o.run {
         start(o, &app, &apk)?;
     }
@@ -364,7 +449,7 @@ fn new_project(o: &Options) -> Result<()> {
         ),
     )?;
     fs::write(root.join("src/lib.rs"), include_str!("../template.rs"))?;
-    fs::write(root.join(".gitignore"), "target/\n")?;
+    fs::write(root.join(".gitignore"), "target/\ndist/\n*.pem\n")?;
     println!("Created {name}. Next: cd {name} && randroid run");
     Ok(())
 }
@@ -380,6 +465,8 @@ fn main() -> Result<()> {
         "new" => new_project(&options),
         "build" => build(&options).map(drop),
         "run" => launch(&options),
+        "export" => export(options),
+        "keygen" => keygen(&options),
         "pack" => pack(&options),
         _ => bail!("unknown command `{command}`\n\n{USAGE}"),
     }
