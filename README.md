@@ -25,6 +25,7 @@ You need a Rust toolchain and an Android device.
 | `randroid` | lifecycle, touch, software drawing, screen metrics, keyboard, text, permissions, location, notifications, vibration |
 | `randroid-gles` | OpenGL ES 3.0 through [`glow`](https://docs.rs/glow) |
 | `randroid-vk` | Vulkan device and swapchain through [`ash`](https://docs.rs/ash) |
+| `randroid-capi` | a C header over the runtime and GUI, for any LLVM language |
 | `randroid-ui` | responsive widgets with light and dark themes, drawn with OpenGL ES |
 
 Demos are in `examples/`: `bounce`, `gles-triangle`, `vulkan-triangle`,
@@ -199,23 +200,41 @@ where it is.
 
 - `randroid build [--release] [--abi arm64|x86_64]...`
 - `randroid run [--device <serial|host:port>]`
-- `randroid pack --name demo file.o lib.a` packages LLVM output from any
-  language. It must export `ANativeActivity_onCreate`.
+- `randroid pack --name demo main.c lib.a` builds from C, C++ or LLVM output;
+  see below.
 - `radb devices | install | shell | logcat` (`cargo install --path crates/randroid-adb`)
 
-A C example for `pack`:
+## C, C++ and LLVM
+
+`pack` takes `.c`, `.cpp`, `.s`, `.ll` and `.bc` files, objects and static
+libraries, so anything built on LLVM works. Include `randroid.h` and define
+`randroid_main`:
 
 ```c
-#include <stddef.h>
-int __android_log_write(int, const char *, const char *);
-void ANativeActivity_onCreate(void *activity, void *state, size_t size) {
-    __android_log_write(4, "randroid", "hello from C");
+#include <randroid.h>
+
+static void build(rd_ui *ui, void *user) {
+    if (rd_button(ui, "Buzz"))
+        rd_vibrate(user, 80);
+}
+
+void randroid_main(rd_app *app) {
+    rd_run_ui(app, build, app);
 }
 ```
 
 ```bash
-clang --target=aarch64-linux-android26 -ffreestanding -fPIC -c hello.c
+randroid pack --name demo --permission vibrate --release --run main.c
 ```
+
+[`randroid.h`](crates/randroid-capi/include/randroid.h) covers drawing, touch,
+the main GUI widgets, permissions, battery, storage and HTTP. Bluetooth,
+location, notifications, images and some widgets are Rust only so far.
+
+Sources are compiled with `clang` (set `CC` or `CXX` to change it), without
+system headers. To bring your own `ANativeActivity_onCreate` instead, add
+`--bare`. Other languages can emit objects for `aarch64-linux-android` and
+declare the same functions. See [`examples/c-demo`](examples/c-demo/main.c).
 
 ## Keys
 

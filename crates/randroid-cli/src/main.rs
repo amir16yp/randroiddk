@@ -21,14 +21,18 @@ USAGE:
   randroid new <name>              create a new app
   randroid build [options]         build and sign an APK from a Cargo project
   randroid run [options]           build, install and launch on a device
-  randroid pack [options] <obj>..  link LLVM object files / static libs into an APK
+  randroid pack [options] <file>.. build C, C++ or LLVM IR / objects into an APK
 
 OPTIONS:
   --abi arm64|x86_64   target ABI (repeatable; default arm64)
   --release            optimised, non-debuggable build
   --name <name>        (pack) app name
   --package <id>       (pack) application id
-  --device <target>    (run) USB serial or host:port; default: the USB device";
+  --permission <name>  (pack) repeatable, e.g. internet, vibrate, location
+  --cleartext          (pack) allow plain http://
+  --bare               (pack) leave out the C API (include/randroid.h)
+  --run                (pack) install and launch afterwards
+  --device <target>    (run, pack --run) USB serial or host:port; default: USB";
 
 #[derive(Default)]
 struct Options {
@@ -37,6 +41,10 @@ struct Options {
     name: Option<String>,
     package: Option<String>,
     device: Option<String>,
+    permissions: Vec<String>,
+    cleartext: bool,
+    bare: bool,
+    run: bool,
     inputs: Vec<String>,
 }
 
@@ -47,6 +55,10 @@ fn parse(args: &[String]) -> Result<Options> {
         let mut value = || it.next().cloned().with_context(|| format!("{a} needs a value"));
         match a.as_str() {
             "--release" => o.release = true,
+            "--cleartext" => o.cleartext = true,
+            "--bare" => o.bare = true,
+            "--run" => o.run = true,
+            "--permission" => o.permissions.extend(randroid::permission_names(&value()?)),
             "--abi" => o.abis.push(Abi::parse(&value()?)?),
             "--name" => o.name = Some(value()?),
             "--package" => o.package = Some(value()?),
@@ -204,23 +216,89 @@ fn build(o: &Options) -> Result<(manifest::App, PathBuf)> {
     Ok((app, out))
 }
 
-/// Links prebuilt LLVM output (clang, Zig, ...) into an APK.
+/// Compiles C, C++, assembly and LLVM IR; objects and libraries pass through.
+fn compile(input: &str, index: usize, abi: Abi, work: &Path) -> Result<PathBuf> {
+    let path = Path::new(input);
+    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let cpp = matches!(extension, "cc" | "cpp" | "cxx");
+    if !(cpp || matches!(extension, "c" | "s" | "S" | "ll" | "bc")) {
+        return Ok(path.to_owned());
+    }
+    let compiler = env::var(if cpp { "CXX" } else { "CC" })
+        .unwrap_or_else(|_| if cpp { "clang++" } else { "clang" }.into());
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("input");
+    let object = work.join("obj").join(abi.dir()).join(format!("{index}-{stem}.o"));
+    fs::create_dir_all(object.parent().unwrap_or(work))?;
+    let mut cmd = Command::new(compiler);
+    cmd.arg(format!("--target={}{MIN_SDK}", abi.triple())).args(["-fPIC", "-O2"]);
+    if !matches!(extension, "ll" | "bc" | "s") {
+        // There are no system headers to find; clang's own cover the basics.
+        cmd.arg("-ffreestanding").arg("-I").arg(checkout("randroid-capi/include"));
+    }
+    if cpp {
+        cmd.args(["-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics"]);
+    }
+    run(cmd.arg("-c").arg(path).arg("-o").arg(&object))?;
+    Ok(object)
+}
+
+/// A folder of this repository, next to the crate the tool was built from.
+fn checkout(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(path)
+}
+
+/// Builds the static library behind `randroid.h`.
+fn c_api(abi: Abi) -> Result<PathBuf> {
+    let mut child = Command::new("cargo")
+        .args(["build", "--release", "--lib", "--target", abi.triple()])
+        .arg("--manifest-path").arg(checkout("randroid-capi/Cargo.toml"))
+        .arg("--message-format=json-render-diagnostics")
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("could not run cargo")?;
+    let mut library = None;
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let Ok(message) = serde_json::from_str::<Value>(&line?) else { continue };
+        if message["reason"] == "compiler-artifact" && message["target"]["name"] == "randroid_c" {
+            library = message["filenames"][0].as_str().map(PathBuf::from);
+        }
+    }
+    if !child.wait()?.success() {
+        bail!("building the C API failed");
+    }
+    library.context("cargo produced no C API library")
+}
+
+/// Links LLVM output (clang, Zig, ...) into an APK.
 fn pack(o: &Options) -> Result<()> {
     let [abi] = o.abis[..] else { bail!("pack takes exactly one --abi") };
     if o.inputs.is_empty() {
-        bail!("pack needs at least one object file or static library");
+        bail!("pack needs at least one source, object file or static library");
     }
     let name = o.name.clone().context("pack needs --name")?.replace('-', "_");
     let tc = Toolchain::find()?;
     let work = PathBuf::from("target/randroid");
     let stubs = work.join("stubs").join(abi.dir());
     stubs::generate(&tc, abi, &stubs)?;
+    let mut inputs = Vec::new();
+    for (i, input) in o.inputs.iter().enumerate() {
+        inputs.push(compile(input, i, abi, &work)?);
+    }
+    // Only the entry point needs to be visible to Android.
+    let exports = work.join("exports.map");
+    fs::write(&exports, "{ global: ANativeActivity_onCreate; local: *; };\n")?;
+    if !o.bare {
+        inputs.push(c_api(abi)?);
+    }
     let so = work.join(format!("lib{name}.so"));
     run(Command::new(&tc.lld)
         .args(["-shared", "-soname", &format!("lib{name}.so"), "-u", "ANativeActivity_onCreate"])
         .args(link_args())
+        .args(["--gc-sections", "--eh-frame-hdr"])
+        .args(o.release.then_some("--strip-debug"))
+        .arg(format!("--version-script={}", exports.display()))
         .arg("-o").arg(&so)
-        .args(&o.inputs)
+        .args(&inputs)
         .arg("-L").arg(&stubs)
         .args(["--as-needed", "-landroid", "-lEGL", "-llog", "-lm", "-ldl", "-lc"]))?;
     let app = manifest::App {
@@ -229,18 +307,28 @@ fn pack(o: &Options) -> Result<()> {
         version_code: 1,
         version_name: "0.1.0".into(),
         debuggable: !o.release,
-        permissions: Vec::new(),
-        cleartext: false,
+        permissions: o.permissions.clone(),
+        cleartext: o.cleartext,
         lib_name: name.clone(),
     };
-    package_apk(&app, &[(abi, so)], &work.join(format!("{name}.apk")))
+    let apk = work.join(format!("{name}.apk"));
+    package_apk(&app, &[(abi, so)], &apk)?;
+    if o.run {
+        start(o, &app, &apk)?;
+    }
+    Ok(())
 }
 
 fn launch(o: &Options) -> Result<()> {
     let (app, apk) = build(o)?;
+    start(o, &app, &apk)
+}
+
+/// Installs the APK and launches it.
+fn start(o: &Options, app: &manifest::App, apk: &Path) -> Result<()> {
     let mut device = Device::connect(o.device.as_deref(), &config_dir()?.join("adbkey.pem"))?;
     println!(" Install {}", app.package);
-    device.install(&fs::read(&apk)?)?;
+    device.install(&fs::read(apk)?)?;
     let activity = format!("{}/android.app.NativeActivity", app.package);
     let reply = device.shell(&format!("am start -n {activity}"))?;
     if reply.contains("Error") {

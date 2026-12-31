@@ -1,0 +1,13 @@
+[package]
+name = "randroid-capi"
+version = "0.1.0"
+edition = "2021"
+description = "C interface to randroid, for C, C++, Zig and anything else built on LLVM"
+
+[lib]
+name = "randroid_c"
+crate-type = ["staticlib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+randroid = { path = "../randroid" }
+randroid-ui = { path = "../randroid-ui" }

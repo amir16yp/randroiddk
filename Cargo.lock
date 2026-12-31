@@ -710,6 +710,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "randroid-capi"
+version = "0.1.0"
+dependencies = [
+ "randroid",
+ "randroid-ui",
+]
+
+[[package]]
 name = "randroid-cli"
 version = "0.1.0"
 dependencies = [
