@@ -1,0 +1,9 @@
+[package]
+name = "randroid-vk"
+version = "0.1.0"
+edition = "2021"
+description = "Vulkan setup and swapchain handling for randroid apps"
+
+[target.'cfg(target_os = "android")'.dependencies]
+ash = "0.38"
+randroid = { path = "../randroid" }

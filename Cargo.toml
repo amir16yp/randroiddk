@@ -1,0 +1,4 @@
+[workspace]
+members = ["crates/randroid", "crates/randroid-adb", "crates/randroid-cli", "crates/randroid-gles", "crates/randroid-vk", "crates/randroid-ui"]
+exclude = ["examples"]
+resolver = "2"

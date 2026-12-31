@@ -1,0 +1,1 @@
+eglChooseConfig eglCreateContext eglCreateWindowSurface eglDestroyContext eglDestroySurface eglGetDisplay eglGetError eglGetProcAddress eglInitialize eglMakeCurrent eglQuerySurface eglSwapBuffers eglSwapInterval

@@ -1,0 +1,16 @@
+[package]
+name = "vulkan-triangle"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+randroid = { path = "../../crates/randroid" }
+randroid-vk = { path = "../../crates/randroid-vk" }
+
+[build-dependencies]
+naga = { version = "27", features = ["wgsl-in", "spv-out"] }
+
+[workspace]

@@ -1,0 +1,17 @@
+[package]
+name = "randroid-adb"
+version = "0.1.0"
+edition = "2021"
+description = "A small ADB host: talks to adbd over USB or TCP, no adb server needed"
+
+[[bin]]
+name = "radb"
+path = "src/bin/radb.rs"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+nusb = "0.2"
+rand = "0.8"
+rsa = { version = "0.9", features = ["pem", "sha1"] }
+sha1 = { version = "0.10", features = ["oid"] }

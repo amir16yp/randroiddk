@@ -1,0 +1,9 @@
+[package]
+name = "randroid-gles"
+version = "0.1.0"
+edition = "2021"
+description = "OpenGL ES 3 for randroid apps"
+
+[target.'cfg(target_os = "android")'.dependencies]
+glow = "0.16"
+randroid = { path = "../randroid" }

@@ -1,0 +1,9 @@
+[package]
+name = "randroid"
+version = "0.1.0"
+edition = "2021"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Pure-Rust unwinder, standing in for the NDK's libunwind.
+jni-sys = "0.3"
+unwinding = { version = "0.2", default-features = false, features = ["unwinder", "fde-phdr-dl"] }
