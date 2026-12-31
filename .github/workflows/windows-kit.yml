@@ -1,0 +1,146 @@
+# A zip that builds Android arm64 apps on 64-bit Windows with nothing else
+# installed: randroid, radb, Rust, clang and the crates the kit uses.
+name: windows-kit
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  LLVM_VERSION: "20.1.8"
+  # The GNU host brings its own linker, so no Visual Studio is needed.
+  TOOLCHAIN: stable-x86_64-pc-windows-gnu
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install $env:TOOLCHAIN --profile minimal --target aarch64-linux-android
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Test and build the tools
+        run: |
+          cargo "+$env:TOOLCHAIN" test
+          if ($LASTEXITCODE) { exit 1 }
+          cargo "+$env:TOOLCHAIN" build --release -p randroid-cli -p randroid-adb
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Assemble the kit
+        run: |
+          $ErrorActionPreference = "Stop"
+          $kit = "$env:RUNNER_TEMP\randroidkit"
+          New-Item -ItemType Directory $kit, "$kit\licenses" | Out-Null
+          Copy-Item target\release\randroid.exe, target\release\radb.exe $kit
+          # Tracked files only, so no build output comes along.
+          git archive --format=tar -o "$env:RUNNER_TEMP\source.tar" HEAD Cargo.toml Cargo.lock crates examples README.md LICENSE
+          tar -xf "$env:RUNNER_TEMP\source.tar" -C $kit
+
+          $sysroot = rustc "+$env:TOOLCHAIN" --print sysroot
+          Copy-Item -Recurse $sysroot "$kit\rust"
+
+          $name = "clang+llvm-$env:LLVM_VERSION-x86_64-pc-windows-msvc"
+          $archive = "$env:RUNNER_TEMP\llvm.tar.xz"
+          curl.exe -fsSL -o $archive "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM_VERSION/$name.tar.xz"
+          if ($LASTEXITCODE) { throw "LLVM download failed" }
+          New-Item -ItemType Directory "$kit\llvm" | Out-Null
+          tar -xf $archive -C "$kit\llvm" --strip-components=1 "$name/bin/clang.exe" "$name/bin/*.dll" "$name/lib/clang"
+          if ($LASTEXITCODE) { throw "LLVM unpack failed" }
+          # Sanitiser and profiling runtimes are for Windows programs, not Android.
+          Get-ChildItem "$kit\llvm\lib\clang\*\lib" -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+          curl.exe -fsSL -o "$kit\licenses\LLVM-LICENSE.txt" "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-$env:LLVM_VERSION/llvm/LICENSE.TXT"
+          if ($LASTEXITCODE) { throw "LLVM license download failed" }
+          foreach ($f in "COPYRIGHT", "LICENSE-APACHE", "LICENSE-MIT") {
+            curl.exe -fsSL -o "$kit\licenses\Rust-$f" "https://raw.githubusercontent.com/rust-lang/rust/master/$f"
+            if ($LASTEXITCODE) { throw "Rust license download failed" }
+          }
+
+          # Fill the kit's own Cargo cache, so first builds need no downloads.
+          $env:CARGO_HOME = "$kit\cargo-home"
+          $cargo = "$kit\rust\bin\cargo.exe"
+          $env:RUSTC = "$kit\rust\bin\rustc.exe"
+          $manifests = @("$kit\Cargo.toml") + (Get-ChildItem "$kit\examples\*\Cargo.toml").FullName
+          foreach ($m in $manifests) {
+            & $cargo fetch --manifest-path $m
+            if ($LASTEXITCODE) { throw "cargo fetch failed for $m" }
+          }
+
+          @"
+          randroid kit for 64-bit Windows
+
+          Unzip to a short path such as C:\randroid, open a terminal there and:
+
+              .\randroid.exe new mygame
+              cd mygame
+              ..\randroid.exe build --release
+
+          Plug in a phone with USB debugging on and use "run" instead of "build".
+          C and C++:  .\randroid.exe pack --name demo main.c
+          Nothing needs installing. To add more crates you need to be online.
+          See README.md for everything else.
+          "@ | Set-Content "$kit\START-HERE.txt"
+
+      - name: Zip
+        run: |
+          7z a -tzip -mx=7 "$env:RUNNER_TEMP\randroid-windows-x64.zip" "$env:RUNNER_TEMP\randroidkit"
+          if ($LASTEXITCODE) { exit 1 }
+
+      # Unzipped somewhere else, with a space in the path, no Rust, clang or
+      # Visual Studio on PATH, and no network for Cargo.
+      - name: Prove the zip works by itself
+        run: |
+          $ErrorActionPreference = "Stop"
+          $test = "$env:RUNNER_TEMP\fresh copy"
+          7z x "$env:RUNNER_TEMP\randroid-windows-x64.zip" "-o$test" | Out-Null
+          $kit = "$test\randroidkit"
+          # The original checkout must not be what makes it work.
+          Remove-Item -Recurse -Force "$env:GITHUB_WORKSPACE\crates", "$env:RUNNER_TEMP\randroidkit"
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:CARGO_NET_OFFLINE = "true"
+          $env:CARGO_HOME = $null
+          $env:RUSTUP_HOME = "$test\no-rustup"
+          function check($what) { if ($LASTEXITCODE) { throw "$what failed" } }
+
+          Set-Location $kit
+          .\randroid.exe new smoke; check "new"
+          Set-Location smoke
+          ..\randroid.exe build --release; check "build"
+          Set-Location ..\examples\chat
+          ..\..\randroid.exe export; check "export"
+          Set-Location $kit
+          .\randroid.exe pack --name c_demo --release examples\c-demo\main.c; check "pack C"
+          Set-Content m.cpp "#include <randroid.h>`nextern `"C`" void randroid_main(rd_app *a) { while (rd_running(a)) {} }"
+          .\randroid.exe pack --name cpp_demo --release m.cpp; check "pack C++"
+
+      # GitHub zips artifacts itself, so upload an untouched folder and the
+      # download is one zip, not a zip in a zip.
+      - name: Unpack a clean copy for upload
+        run: |
+          7z x "$env:RUNNER_TEMP\randroid-windows-x64.zip" "-o$env:RUNNER_TEMP\upload" | Out-Null
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: randroid-windows-x64
+          path: ${{ runner.temp }}/upload
+          include-hidden-files: true
+          if-no-files-found: error
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create $env:GITHUB_REF_NAME "$env:RUNNER_TEMP\randroid-windows-x64.zip" --generate-notes
+          if ($LASTEXITCODE) { exit 1 }
+
+permissions:
+  contents: write

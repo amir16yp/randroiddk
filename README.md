@@ -171,6 +171,13 @@ let bytes = app.load("level.bin");       // None if there is none
 is private to the app but not encrypted, and Android may include it in its
 cloud backup.
 
+## Windows kit
+
+The [windows-kit workflow](.github/workflows/windows-kit.yml) builds
+`randroid-windows-x64.zip`: `randroid`, `radb`, Rust, clang and the crates, for
+building arm64 apps with nothing else installed. Get it from the workflow run's
+artifacts, or from a release for `v*` tags. Unzip and read `START-HERE.txt`.
+
 ## Start
 
 ```bash

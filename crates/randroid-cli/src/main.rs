@@ -1,6 +1,7 @@
 mod apk;
 mod arsc;
 mod axml;
+mod kit;
 mod manifest;
 mod stubs;
 mod toolchain;
@@ -320,6 +321,8 @@ fn compile(input: &str, index: usize, abi: Abi, work: &Path) -> Result<PathBuf> 
         cmd.arg("-ffreestanding").arg("-I").arg(checkout("randroid-capi/include"));
     }
     if cpp {
+        // One clang binary serves both languages.
+        cmd.arg("--driver-mode=g++");
         cmd.args(["-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics"]);
     }
     run(cmd.arg("-c").arg(path).arg("-o").arg(&object))?;
@@ -328,7 +331,7 @@ fn compile(input: &str, index: usize, abi: Abi, work: &Path) -> Result<PathBuf> 
 
 /// A folder of this repository, next to the crate the tool was built from.
 fn checkout(path: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(path)
+    kit::home().join("crates").join(path)
 }
 
 /// Builds the static library behind `randroid.h`.
@@ -434,7 +437,8 @@ fn new_project(o: &Options) -> Result<()> {
     if root.exists() {
         bail!("{name} already exists");
     }
-    let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../randroid").canonicalize()?;
+    // Not canonicalised: Cargo cannot read the `\\?\` paths that gives on Windows.
+    let runtime = std::path::absolute(checkout("randroid"))?;
     let id = name.replace('-', "_");
     fs::create_dir_all(root.join("src"))?;
     fs::write(
@@ -445,7 +449,7 @@ fn new_project(o: &Options) -> Result<()> {
              [dependencies]\nrandroid = {{ path = {:?} }}\n\n\
              [package.metadata.randroid]\npackage = \"dev.randroid.{id}\"\nlabel = \"{name}\"\n\n\
              [workspace]\n",
-            runtime.display().to_string()
+            runtime.display().to_string().replace('\\', "/")
         ),
     )?;
     fs::write(root.join("src/lib.rs"), include_str!("../template.rs"))?;
@@ -455,6 +459,7 @@ fn new_project(o: &Options) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    kit::use_bundled_tools();
     let args: Vec<String> = env::args().skip(1).collect();
     let Some((command, rest)) = args.split_first() else {
         println!("{USAGE}\n\nMinimum Android API level: {MIN_SDK}");
