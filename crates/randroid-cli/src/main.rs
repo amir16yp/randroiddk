@@ -116,6 +116,8 @@ fn cargo_build(tc: &Toolchain, abi: Abi, release: bool, work: &Path) -> Result<P
     }
 
     let triple = abi.triple();
+    // Without this, rustc on Windows passes `-flavor gnu`, which ld.lld rejects.
+    flags.push("-Clinker-flavor=ld".to_string());
     let linker_var = format!("CARGO_TARGET_{}_LINKER", triple.to_uppercase().replace('-', "_"));
     let mut cmd = Command::new("cargo");
     cmd.args(["build", "--lib", "--target", triple])
