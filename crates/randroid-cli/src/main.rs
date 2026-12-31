@@ -116,13 +116,18 @@ fn cargo_build(tc: &Toolchain, abi: Abi, release: bool, work: &Path) -> Result<P
     }
 
     let triple = abi.triple();
-    // Without this, rustc on Windows passes `-flavor gnu`, which ld.lld rejects.
-    flags.push("-Clinker-flavor=ld".to_string());
+    // On Windows rustc treats any lld as the generic driver: it passes
+    // `-flavor gnu` and quotes long argument files to match. Only rust-lld
+    // takes that; it sits one folder above ld.lld.
+    let linker = match tc.lld.parent().and_then(Path::parent) {
+        Some(bin) if cfg!(windows) => bin.join("rust-lld.exe"),
+        _ => tc.lld.clone(),
+    };
     let linker_var = format!("CARGO_TARGET_{}_LINKER", triple.to_uppercase().replace('-', "_"));
     let mut cmd = Command::new("cargo");
     cmd.args(["build", "--lib", "--target", triple])
         .arg("--message-format=json-render-diagnostics")
-        .env(linker_var, &tc.lld)
+        .env(linker_var, &linker)
         .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"))
         .stdout(Stdio::piped());
     if release {
