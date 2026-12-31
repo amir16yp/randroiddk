@@ -1,6 +1,6 @@
 //! Every randroid-ui widget on one screen.
 
-use randroid::App;
+use randroid::{App, Event, Gestures, Key};
 use randroid_ui::{Color, Motion, Transition, Ui};
 
 randroid::main!(run);
@@ -15,6 +15,9 @@ fn run(app: &App) {
     let mut page = 0;
     let mut extras = Extras::default();
     extras.motion = saved.get_or("motion", extras.motion).min(MOTIONS.len() - 1);
+    let mut gestures = Gestures::default();
+    let (mut last_key, mut last_gesture) = (None, None);
+    let started = std::time::Instant::now();
     randroid_ui::run(app, |ui| {
         // Writes only when something has changed.
         saved.set("taps", taps);
@@ -28,7 +31,45 @@ fn run(app: &App) {
         ui.title("Showcase");
         ui.label("A native interface drawn with OpenGL ES. Rotate the phone and the cards reflow.");
         ui.set_motion(extras.motion());
-        ui.tabs(&mut page, &["Basics", "More"]);
+        let before = page;
+        ui.tabs(&mut page, &["Basics", "More", "Input"]);
+        if before != page {
+            // Only the input page takes back and runs the sensors.
+            app.capture_back(page == 2);
+            app.use_motion_sensors(page == 2);
+        }
+        let density = app.metrics().density;
+        for gesture in gestures.update(ui.events(), started.elapsed().as_secs_f32(), density) {
+            last_gesture = Some(gesture);
+            randroid::log(&format!("gesture: {gesture:?}"));
+        }
+        for event in ui.events() {
+            if let &Event::Key { key, down: true, .. } = event {
+                last_key = Some(key);
+                randroid::log(&format!("key: {key:?}"));
+            }
+        }
+        if page == 2 {
+            ui.card(|ui| {
+                ui.heading("Touch");
+                ui.label(&format!("Fingers down: {}", app.fingers().len()));
+                ui.label(&last_gesture.map_or("Tap, swipe, hold or pinch".into(), |g| format!("{g:.0?}")));
+            });
+            ui.card(|ui| {
+                ui.heading("Keys and gamepad");
+                ui.label(&last_key.map_or("No key yet. Back is caught here.".into(), |k| format!("Last key: {k:?}")));
+                let pad = app.gamepad();
+                ui.label(&format!("Sticks {:.1?} {:.1?}", pad.left, pad.right));
+                ui.label(&format!("Space held: {}", app.key_down(Key::Space)));
+            });
+            ui.card(|ui| {
+                ui.heading("Motion sensors");
+                let show = |v: Option<[f32; 3]>| v.map_or("none".into(), |v| format!("{v:.1?}"));
+                ui.label(&format!("Acceleration {}", show(app.acceleration())));
+                ui.label(&format!("Rotation {}", show(app.rotation_rate())));
+            });
+            return;
+        }
         if page == 1 {
             ui.appear("more", Transition::SlideUp, |ui| extras.show(ui));
             return;

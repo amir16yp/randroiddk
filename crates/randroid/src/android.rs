@@ -1,11 +1,11 @@
 use crate::{
     jni::{Java, TextField},
-    permission_names, sys, utf16_index, Event, Frame, InputKind, Insets, Metrics, PermissionState, TextInput,
-    Touch,
+    dead_zone, permission_names, sys, utf16_index, Event, Finger, Frame, Gamepad, InputKind, Insets, Key, Metrics,
+    PermissionState, TextInput, Touch,
 };
 use std::{
     any::Any,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::{c_int, c_void, CString},
     ptr,
     sync::{
@@ -74,6 +74,22 @@ struct Shared {
     asked: Mutex<HashMap<String, bool>>,
     java: std::sync::OnceLock<Java>,
     sdk: AtomicI32,
+    controls: Mutex<Controls>,
+    /// A text field is up, so keys belong to it.
+    typing: AtomicBool,
+    capture_back: AtomicBool,
+    sensor_queue: std::sync::atomic::AtomicPtr<c_void>,
+}
+
+/// What is held, moved or measured right now.
+#[derive(Default)]
+struct Controls {
+    keys: HashSet<Key>,
+    pad: Gamepad,
+    fingers: Vec<Finger>,
+    sensors_wanted: bool,
+    acceleration: Option<[f32; 3]>,
+    rotation: Option<[f32; 3]>,
 }
 
 /// Work only the UI thread may do.
@@ -84,6 +100,7 @@ enum Command {
     SetCursor(usize),
     PollInput,
     StopInput,
+    Sensors,
     Request(Vec<String>),
 }
 
@@ -111,6 +128,44 @@ impl App {
     /// Takes the input received since the last call.
     pub fn events(&self) -> Vec<Event> {
         std::mem::take(&mut *lock(&self.0.events))
+    }
+
+    /// True while a keyboard key or gamepad button is held.
+    pub fn key_down(&self, key: Key) -> bool {
+        lock(&self.0.controls).keys.contains(&key)
+    }
+
+    /// Sticks and triggers; all zero without a gamepad.
+    pub fn gamepad(&self) -> Gamepad {
+        lock(&self.0.controls).pad
+    }
+
+    /// The fingers on the screen now.
+    pub fn fingers(&self) -> Vec<Finger> {
+        lock(&self.0.controls).fingers.clone()
+    }
+
+    /// While true, back only sends [`Key::Back`] and does not close the app.
+    pub fn capture_back(&self, capture: bool) {
+        self.0.capture_back.store(capture, Ordering::Release);
+    }
+
+    /// Turns the motion sensors on or off. They cost battery, and pause by
+    /// themselves in the background.
+    pub fn use_motion_sensors(&self, on: bool) {
+        lock(&self.0.controls).sensors_wanted = on;
+        self.send(Command::Sensors);
+    }
+
+    /// Metres per second squared along the screen's right, up and out axes,
+    /// gravity included.
+    pub fn acceleration(&self) -> Option<[f32; 3]> {
+        lock(&self.0.controls).acceleration
+    }
+
+    /// Radians per second about the same axes.
+    pub fn rotation_rate(&self) -> Option<[f32; 3]> {
+        lock(&self.0.controls).rotation
     }
 
     /// Screen density, system bar insets and theme.
@@ -151,6 +206,7 @@ impl App {
     /// Shows the keyboard, editing `text` with the cursor at byte `cursor`.
     /// Any script and input method works.
     pub fn start_text_input(&self, text: &str, cursor: usize, kind: InputKind) {
+        self.0.typing.store(true, Ordering::Release);
         let generation = self.next_generation();
         self.send(Command::StartInput {
             generation,
@@ -182,6 +238,7 @@ impl App {
     }
 
     pub fn stop_text_input(&self) {
+        self.0.typing.store(false, Ordering::Release);
         self.next_generation();
         self.send(Command::StopInput);
     }
@@ -266,6 +323,7 @@ struct State {
     /// Read end of the pipe from the app thread.
     from_app: c_int,
     field: Option<(u32, TextField)>,
+    sensors: *mut sys::ASensorEventQueue,
 }
 
 unsafe fn state<'a>(activity: *mut sys::ANativeActivity) -> &'a mut State {
@@ -274,10 +332,12 @@ unsafe fn state<'a>(activity: *mut sys::ANativeActivity) -> &'a mut State {
 
 unsafe extern "C" fn on_resume(a: *mut sys::ANativeActivity) {
     state(a).shared.resumed.store(true, Ordering::Release);
+    set_sensors(state(a), true);
 }
 
 unsafe extern "C" fn on_pause(a: *mut sys::ANativeActivity) {
     state(a).shared.resumed.store(false, Ordering::Release);
+    set_sensors(state(a), false);
 }
 
 unsafe extern "C" fn on_window_created(a: *mut sys::ANativeActivity, window: *mut sys::ANativeWindow) {
@@ -318,6 +378,12 @@ unsafe extern "C" fn on_focus(a: *mut sys::ANativeActivity, focused: c_int) {
     // Focus returning means any permission dialog has been answered.
     if focused != 0 {
         lock(&state(a).shared.asked).values_mut().for_each(|pending| *pending = false);
+    } else {
+        // Releases that happen elsewhere are never reported here.
+        let mut controls = lock(&state(a).shared.controls);
+        controls.keys.clear();
+        controls.fingers.clear();
+        controls.pad = Gamepad::default();
     }
     update_metrics(a);
 }
@@ -343,38 +409,152 @@ unsafe extern "C" fn on_input(_fd: c_int, _events: c_int, data: *mut c_void) -> 
         if sys::AInputQueue_preDispatchEvent(state.queue, event) != 0 {
             continue;
         }
-        let mut handled = 0;
-        if sys::AInputEvent_getType(event) == sys::EVENT_TYPE_MOTION {
-            let action = sys::AMotionEvent_getAction(event);
-            let acting = ((action >> 8) & 0xff) as usize;
-            let (kind, only) = match action & 0xff {
-                0 => (Some(Touch::Down), None),
-                5 => (Some(Touch::Down), Some(acting)),
-                1 => (Some(Touch::Up), None),
-                3 => (Some(Touch::Cancel), None),
-                6 => (Some(Touch::Up), Some(acting)),
-                2 => (Some(Touch::Move), None),
-                _ => (None, None),
-            };
-            if let Some(kind) = kind {
-                handled = 1;
-                let mut events = lock(&state.shared.events);
-                for i in 0..sys::AMotionEvent_getPointerCount(event) {
-                    // Drop input rather than grow forever if the app stops polling.
-                    if only.is_none_or(|o| o == i) && events.len() < 1024 {
-                        events.push(Event::Touch {
-                            kind,
-                            id: sys::AMotionEvent_getPointerId(event, i),
-                            x: sys::AMotionEvent_getX(event, i),
-                            y: sys::AMotionEvent_getY(event, i),
-                        });
-                    }
-                }
-            }
-        }
-        sys::AInputQueue_finishEvent(state.queue, event, handled);
+        let handled = match sys::AInputEvent_getType(event) {
+            sys::EVENT_TYPE_MOTION => on_motion(&state.shared, event),
+            sys::EVENT_TYPE_KEY => on_key(&state.shared, event),
+            _ => false,
+        };
+        sys::AInputQueue_finishEvent(state.queue, event, c_int::from(handled));
     }
     1 // keep receiving
+}
+
+/// Drops input rather than grow forever if the app stops polling.
+fn push(shared: &Shared, event: Event) {
+    let mut events = lock(&shared.events);
+    if events.len() < 1024 {
+        events.push(event);
+    }
+}
+
+unsafe fn on_key(shared: &Shared, event: *mut sys::AInputEvent) -> bool {
+    let Some(key) = Key::from_code(sys::AKeyEvent_getKeyCode(event)) else { return false };
+    let down = match sys::AKeyEvent_getAction(event) {
+        0 => true,
+        1 => false,
+        _ => return false,
+    };
+    {
+        let mut controls = lock(&shared.controls);
+        if down {
+            controls.keys.insert(key);
+        } else {
+            controls.keys.remove(&key);
+        }
+    }
+    push(shared, Event::Key { key, down, repeat: down && sys::AKeyEvent_getRepeatCount(event) > 0 });
+    // Unhandled keys go on to the views: that is how typing reaches a text
+    // field, and how back closes the app.
+    match key {
+        Key::Back => shared.capture_back.load(Ordering::Acquire),
+        _ => !shared.typing.load(Ordering::Acquire),
+    }
+}
+
+unsafe fn on_motion(shared: &Shared, event: *mut sys::AInputEvent) -> bool {
+    let source = sys::AInputEvent_getSource(event);
+    let action = sys::AMotionEvent_getAction(event);
+    let axis = |a: i32| sys::AMotionEvent_getAxisValue(event, a, 0);
+    let position = || (sys::AMotionEvent_getX(event, 0), sys::AMotionEvent_getY(event, 0));
+
+    if source & sys::SOURCE_JOYSTICK == sys::SOURCE_JOYSTICK {
+        // X, Y; Z, RZ; triggers, which some pads report as brake and gas; hat.
+        lock(&shared.controls).pad = Gamepad {
+            left: dead_zone(axis(0), axis(1)),
+            right: dead_zone(axis(11), axis(14)),
+            left_trigger: axis(17).max(axis(23)),
+            right_trigger: axis(18).max(axis(22)),
+            dpad: (axis(15), axis(16)),
+        };
+        return !shared.typing.load(Ordering::Acquire);
+    }
+
+    let acting = ((action >> 8) & 0xff) as usize;
+    let (kind, only) = match action & 0xff {
+        0 => (Touch::Down, None),
+        5 => (Touch::Down, Some(acting)),
+        1 => (Touch::Up, None),
+        3 => (Touch::Cancel, None),
+        6 => (Touch::Up, Some(acting)),
+        2 => (Touch::Move, None),
+        7 => {
+            let (x, y) = position();
+            push(shared, Event::Hover { x, y });
+            return true;
+        }
+        8 => {
+            let (x, y) = position();
+            push(shared, Event::Scroll { x, y, dx: axis(10), dy: axis(9) });
+            return true;
+        }
+        _ => return false,
+    };
+    for i in 0..sys::AMotionEvent_getPointerCount(event) {
+        let id = sys::AMotionEvent_getPointerId(event, i);
+        let (x, y) = (sys::AMotionEvent_getX(event, i), sys::AMotionEvent_getY(event, i));
+        let pressure = sys::AMotionEvent_getPressure(event, i);
+        let lifted = matches!(kind, Touch::Up | Touch::Cancel) && only.is_none_or(|o| o == i);
+        {
+            let fingers = &mut lock(&shared.controls).fingers;
+            fingers.retain(|f| f.id != id);
+            if !lifted {
+                fingers.push(Finger { id, x, y, pressure });
+            }
+        }
+        if only.is_none_or(|o| o == i) {
+            push(shared, Event::Touch { kind, id, x, y });
+        }
+    }
+    true
+}
+
+/// Starts or stops the sensors to match what is wanted. UI thread only.
+unsafe fn set_sensors(state: &mut State, visible: bool) {
+    let wanted = visible && lock(&state.shared.controls).sensors_wanted;
+    let manager = sys::ASensorManager_getInstance();
+    if manager.is_null() || (state.sensors.is_null() && !wanted) {
+        return;
+    }
+    if state.sensors.is_null() {
+        let data = Arc::as_ptr(&state.shared).cast_mut().cast();
+        state.sensors = sys::ASensorManager_createEventQueue(manager, sys::ALooper_forThread(), 0, Some(on_sensor), data);
+        state.shared.sensor_queue.store(state.sensors.cast(), Ordering::Release);
+    }
+    // Accelerometer and gyroscope.
+    for kind in [1, 4] {
+        let sensor = sys::ASensorManager_getDefaultSensor(manager, kind);
+        if sensor.is_null() {
+            continue;
+        }
+        if wanted {
+            sys::ASensorEventQueue_enableSensor(state.sensors, sensor);
+            sys::ASensorEventQueue_setEventRate(state.sensors, sensor, 16_667);
+        } else {
+            sys::ASensorEventQueue_disableSensor(state.sensors, sensor);
+        }
+    }
+    if !wanted {
+        let mut controls = lock(&state.shared.controls);
+        (controls.acceleration, controls.rotation) = (None, None);
+    }
+}
+
+unsafe extern "C" fn on_sensor(_fd: c_int, _events: c_int, data: *mut c_void) -> c_int {
+    let shared = &*data.cast::<Shared>();
+    let queue: *mut sys::ASensorEventQueue = shared.sensor_queue.load(Ordering::Acquire).cast();
+    if queue.is_null() {
+        return 1;
+    }
+    let mut event: sys::ASensorEvent = std::mem::zeroed();
+    while sys::ASensorEventQueue_getEvents(queue, &mut event, 1) > 0 {
+        let value = Some([event.data[0], event.data[1], event.data[2]]);
+        match event.kind {
+            1 => lock(&shared.controls).acceleration = value,
+            4 => lock(&shared.controls).rotation = value,
+            _ => {}
+        }
+    }
+    1
 }
 
 unsafe extern "C" fn on_queue_created(a: *mut sys::ANativeActivity, queue: *mut sys::AInputQueue) {
@@ -436,6 +616,10 @@ unsafe extern "C" fn on_request(fd: c_int, _events: c_int, data: *mut c_void) ->
                     java.close_field(field);
                 }
             }
+            Command::Sensors => {
+                let visible = shared.resumed.load(Ordering::Acquire);
+                set_sensors(state, visible);
+            }
             Command::Request(names) => java.request_permissions(&names),
         }
     }
@@ -446,6 +630,11 @@ unsafe extern "C" fn on_destroy(a: *mut sys::ANativeActivity) {
     let mut state = Box::from_raw((*a).instance.cast::<State>());
     (*a).instance = ptr::null_mut();
     state.shared.running.store(false, Ordering::Release);
+    if !state.sensors.is_null() {
+        set_sensors(&mut state, false);
+        state.shared.sensor_queue.store(ptr::null_mut(), Ordering::Release);
+        sys::ASensorManager_destroyEventQueue(sys::ASensorManager_getInstance(), state.sensors);
+    }
     if let Some(thread) = state.thread.take() {
         let _ = thread.join();
     }
@@ -519,6 +708,6 @@ pub unsafe fn on_create(activity: *mut c_void, entry: fn(&App)) {
             sys::ANativeActivity_finish(address as *mut sys::ANativeActivity);
         }
     });
-    let state = State { shared, thread: Some(thread), queue: ptr::null_mut(), from_app: fds[0], field: None };
+    let state = State { shared, thread: Some(thread), queue: ptr::null_mut(), from_app: fds[0], field: None, sensors: ptr::null_mut() };
     (*activity).instance = Box::into_raw(Box::new(state)).cast();
 }

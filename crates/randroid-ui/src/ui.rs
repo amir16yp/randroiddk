@@ -112,6 +112,8 @@ pub struct UiState {
     pub(crate) start: (f32, f32),
     pub(crate) position: (f32, f32),
     pub(crate) released: bool,
+    /// Mouse wheel this frame: where, and how far in dp.
+    wheel: Option<((f32, f32), f32)>,
     /// Vertical finger movement this frame.
     drag: f32,
     pub(crate) scrolls: HashMap<String, Scroll>,
@@ -154,7 +156,13 @@ impl UiState {
             self.gesture = Gesture::None;
         }
         self.drag = 0.0;
-        for &Event::Touch { kind, id, x, y } in events {
+        self.wheel = None;
+        for event in events {
+            if let &Event::Scroll { x, y, dy, .. } = event {
+                let total = self.wheel.map_or(0.0, |w| w.1) - dy * 48.0;
+                self.wheel = Some(((x / density, y / density), total));
+            }
+            let &Event::Touch { kind, id, x, y } = event else { continue };
             let at = (x / density, y / density);
             if kind == Touch::Down && self.pointer.is_none() {
                 self.pointer = Some(id);
@@ -194,6 +202,7 @@ impl UiState {
     pub(crate) fn scroll(&mut self, id: &str, area: Rect, interactive: bool) -> f32 {
         let dragged = self.gesture == Gesture::Scrolling && interactive && area.contains(self.start);
         let drag = self.drag;
+        let wheel = self.wheel.filter(|(at, _)| interactive && area.contains(*at)).map_or(0.0, |w| w.1);
         let scroll = self.scrolls.entry(id.to_owned()).or_insert_with(|| Scroll { at_end: true, ..Default::default() });
         if dragged {
             scroll.offset += drag;
@@ -203,7 +212,7 @@ impl UiState {
             scroll.offset += scroll.velocity;
             scroll.velocity *= 0.95;
         }
-        scroll.offset = scroll.offset.clamp(0.0, scroll.max);
+        scroll.offset = (scroll.offset + wheel).clamp(0.0, scroll.max);
         scroll.offset
     }
 }
@@ -211,6 +220,7 @@ impl UiState {
 /// Builds one frame.
 pub struct Ui<'a> {
     pub theme: Theme,
+    events: Vec<Event>,
     pub(crate) state: &'a mut UiState,
     pub(crate) platform: &'a dyn Platform,
     pub(crate) draws: Vec<Draw>,
@@ -271,6 +281,7 @@ impl<'a> Ui<'a> {
         let theme = if state.dark.unwrap_or(input.dark) { Theme::dark() } else { Theme::light() };
         Ui {
             theme,
+            events: events.to_vec(),
             rtl: state.rtl.unwrap_or(input.rtl),
             platform,
             draws: Vec::new(),
@@ -377,6 +388,12 @@ impl<'a> Ui<'a> {
         } else {
             self.width
         }
+    }
+
+    /// The input of this frame, for keys, gestures and anything the widgets
+    /// do not handle.
+    pub fn events(&self) -> &[Event] {
+        &self.events
     }
 
     pub fn is_dark(&self) -> bool {

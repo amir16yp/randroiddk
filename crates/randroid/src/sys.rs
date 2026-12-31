@@ -7,6 +7,19 @@ macro_rules! opaque {
     ($($name:ident),*) => {$( #[repr(C)] pub struct $name { _private: [u8; 0] } )*};
 }
 opaque!(ANativeWindow, AInputQueue, AInputEvent, ALooper, AConfiguration, AAssetManager);
+opaque!(ASensorManager, ASensorEventQueue, ASensor);
+
+#[repr(C)]
+pub struct ASensorEvent {
+    pub version: i32,
+    pub sensor: i32,
+    pub kind: i32,
+    pub reserved: i32,
+    pub timestamp: i64,
+    pub data: [f32; 16],
+    pub flags: u32,
+    pub reserved1: [i32; 3],
+}
 
 pub type ActivityFn = Option<unsafe extern "C" fn(*mut ANativeActivity)>;
 pub type WindowFn = Option<unsafe extern "C" fn(*mut ANativeActivity, *mut ANativeWindow)>;
@@ -56,7 +69,9 @@ pub struct Buffer {
 }
 
 pub const FORMAT_RGBA_8888: i32 = 1;
+pub const EVENT_TYPE_KEY: i32 = 1;
 pub const EVENT_TYPE_MOTION: i32 = 2;
+pub const SOURCE_JOYSTICK: i32 = 0x0100_0010;
 pub const LOG_INFO: c_int = 4;
 
 #[link(name = "android")]
@@ -100,6 +115,27 @@ extern "C" {
     pub fn AInputQueue_finishEvent(queue: *mut AInputQueue, event: *mut AInputEvent, handled: c_int);
 
     pub fn AInputEvent_getType(event: *const AInputEvent) -> i32;
+    pub fn AInputEvent_getSource(event: *const AInputEvent) -> i32;
+    pub fn AKeyEvent_getAction(event: *const AInputEvent) -> i32;
+    pub fn AKeyEvent_getKeyCode(event: *const AInputEvent) -> i32;
+    pub fn AKeyEvent_getRepeatCount(event: *const AInputEvent) -> i32;
+    pub fn AMotionEvent_getAxisValue(event: *const AInputEvent, axis: i32, index: usize) -> f32;
+    pub fn AMotionEvent_getPressure(event: *const AInputEvent, index: usize) -> f32;
+
+    pub fn ASensorManager_getInstance() -> *mut ASensorManager;
+    pub fn ASensorManager_getDefaultSensor(manager: *mut ASensorManager, kind: c_int) -> *const ASensor;
+    pub fn ASensorManager_createEventQueue(
+        manager: *mut ASensorManager,
+        looper: *mut ALooper,
+        ident: c_int,
+        callback: Option<unsafe extern "C" fn(c_int, c_int, *mut c_void) -> c_int>,
+        data: *mut c_void,
+    ) -> *mut ASensorEventQueue;
+    pub fn ASensorManager_destroyEventQueue(manager: *mut ASensorManager, queue: *mut ASensorEventQueue) -> c_int;
+    pub fn ASensorEventQueue_enableSensor(queue: *mut ASensorEventQueue, sensor: *const ASensor) -> c_int;
+    pub fn ASensorEventQueue_disableSensor(queue: *mut ASensorEventQueue, sensor: *const ASensor) -> c_int;
+    pub fn ASensorEventQueue_setEventRate(queue: *mut ASensorEventQueue, sensor: *const ASensor, usec: i32) -> c_int;
+    pub fn ASensorEventQueue_getEvents(queue: *mut ASensorEventQueue, events: *mut ASensorEvent, count: usize) -> isize;
     pub fn AMotionEvent_getAction(event: *const AInputEvent) -> i32;
     pub fn AMotionEvent_getPointerCount(event: *const AInputEvent) -> usize;
     pub fn AMotionEvent_getPointerId(event: *const AInputEvent, index: usize) -> i32;

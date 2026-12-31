@@ -127,15 +127,15 @@ pub unsafe extern "C" fn rd_fill_rect(frame: *mut Frame, x: c_int, y: c_int, w: 
 #[no_mangle]
 pub unsafe extern "C" fn rd_next_touch(app: *mut RdApp, out: *mut RdTouch) -> bool {
     let app = &mut *app;
-    app.touches.extend(app.app.events().into_iter().map(|event| {
-        let Event::Touch { kind, id, x, y } = event;
+    app.touches.extend(app.app.events().into_iter().filter_map(|event| {
+        let Event::Touch { kind, id, x, y } = event else { return None };
         let kind = match kind {
             Touch::Down => 0,
             Touch::Move => 1,
             Touch::Up => 2,
             Touch::Cancel => 3,
         };
-        RdTouch { kind, id, x, y }
+        Some(RdTouch { kind, id, x, y })
     }));
     app.touches.pop_front().map(|touch| out.write(touch)).is_some()
 }

@@ -6,7 +6,7 @@ fn run(app: &App) {
     let (mut x, mut y) = (100, 100);
     while app.running() {
         for event in app.events() {
-            let Event::Touch { x: tx, y: ty, .. } = event;
+            let Event::Touch { x: tx, y: ty, .. } = event else { continue };
             (x, y) = (tx as i32, ty as i32);
         }
         app.draw(|frame| {

@@ -4,6 +4,8 @@
 #[cfg(target_os = "android")]
 extern crate unwinding;
 
+mod controls;
+pub use controls::{dead_zone, Finger, Gamepad, Gesture, Gestures, Key};
 mod frame;
 pub use frame::{rgb, Frame};
 mod input;
@@ -67,6 +69,13 @@ pub struct Metrics {
 pub enum Event {
     /// One finger, in window pixels. `id` stays stable while it is down.
     Touch { kind: Touch, id: i32, x: f32, y: f32 },
+    /// A hardware keyboard or gamepad button, or back. The on-screen keyboard
+    /// goes through [`TextInput`] instead.
+    Key { key: Key, down: bool, repeat: bool },
+    /// A mouse or trackpad pointer moving with no button held.
+    Hover { x: f32, y: f32 },
+    /// A wheel or two-finger trackpad scroll; positive `dy` is away from you.
+    Scroll { x: f32, y: f32, dx: f32, dy: f32 },
 }
 
 /// The result of something that needs a permission.

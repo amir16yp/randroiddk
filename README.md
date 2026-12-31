@@ -244,6 +244,27 @@ system headers. To bring your own `ANativeActivity_onCreate` instead, add
 `--bare`. Other languages can emit objects for `aarch64-linux-android` and
 declare the same functions. See [`examples/c-demo`](examples/c-demo/main.c).
 
+## Input
+
+```rust
+for event in app.events() {
+    // Event::Touch, Key { key, down, repeat }, Hover, Scroll
+}
+let jump = app.key_down(Key::Space) || app.key_down(Key::PadA);
+let (x, y) = app.gamepad().left;          // also right stick, triggers, dpad
+for finger in app.fingers() {}            // position and pressure
+
+let mut gestures = Gestures::default();   // keep between frames
+gestures.update(&events, seconds, app.metrics().density); // Tap, LongPress, Swipe, Pinch
+
+app.use_motion_sensors(true);
+app.acceleration();                       // and app.rotation_rate()
+app.capture_back(true);                   // back arrives as Key::Back instead
+```
+
+With `randroid-ui`, read the frame's events from `ui.events()`; a mouse wheel
+scrolls by itself. The C API has touch only.
+
 ## Icon, export and release signing
 
 ```toml
