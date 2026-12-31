@@ -176,6 +176,13 @@ fn project() -> Result<(manifest::App, PathBuf)> {
         version_code: cfg["version-code"].as_u64().unwrap_or(1) as u32,
         version_name: pkg["version"].as_str().unwrap_or("0.1.0").to_owned(),
         debuggable: true,
+        permissions: cfg["permissions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .flat_map(randroid::permission_names)
+            .collect(),
         lib_name,
     };
     let target = PathBuf::from(meta["target_directory"].as_str().context("no target directory")?);
@@ -221,6 +228,7 @@ fn pack(o: &Options) -> Result<()> {
         version_code: 1,
         version_name: "0.1.0".into(),
         debuggable: !o.release,
+        permissions: Vec::new(),
         lib_name: name.clone(),
     };
     package_apk(&app, &[(abi, so)], &work.join(format!("{name}.apk")))

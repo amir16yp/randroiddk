@@ -1,7 +1,7 @@
 //! Every randroid-ui widget on one screen.
 
 use randroid::App;
-use randroid_ui::Color;
+use randroid_ui::{Color, Motion, Transition, Ui};
 
 randroid::main!(run);
 
@@ -10,12 +10,20 @@ fn run(app: &App) {
     let mut sound = true;
     let mut volume = 0.6;
     let mut hue = 235.0;
+    let mut page = 0;
+    let mut extras = Extras::default();
     randroid_ui::run(app, |ui| {
         // The theme starts fresh each frame, so overrides go first.
         let lightness = if ui.is_dark() { 0.74 } else { 0.56 };
         ui.theme.accent = Color::hsl(hue, 0.9, lightness);
         ui.title("Showcase");
         ui.label("A native interface drawn with OpenGL ES. Rotate the phone and the cards reflow.");
+        ui.set_motion(extras.motion());
+        ui.tabs(&mut page, &["Basics", "More"]);
+        if page == 1 {
+            ui.appear("more", Transition::SlideUp, |ui| extras.show(ui));
+            return;
+        }
         ui.grid(280.0, 3, |ui, card| {
             ui.card(|ui| match card {
                 0 => {
@@ -51,4 +59,64 @@ fn run(app: &App) {
             });
         });
     });
+}
+
+const MOTIONS: [Motion; 5] = [Motion::Off, Motion::Smooth, Motion::Snappy, Motion::Bouncy, Motion::Gentle];
+
+struct Extras {
+    motion: usize,
+    plan: usize,
+    agree: bool,
+    count: i32,
+    filters: [(&'static str, bool); 4],
+    dialog: bool,
+}
+
+impl Default for Extras {
+    fn default() -> Self {
+        let filters = [("Rust", true), ("LLVM", false), ("Vulkan", false), ("עברית", false)];
+        Self { motion: 1, plan: 0, agree: false, count: 2, filters, dialog: false }
+    }
+}
+
+impl Extras {
+    fn motion(&self) -> Motion {
+        MOTIONS[self.motion]
+    }
+
+    fn show(&mut self, ui: &mut Ui) {
+        ui.card(|ui| {
+            ui.heading("Animation");
+            ui.dropdown("Style", &mut self.motion, &["Off", "Smooth", "Snappy", "Bouncy", "Gentle"]);
+            ui.expander("Loading states", |ui| {
+                ui.spinner();
+                ui.skeleton(3);
+            });
+        });
+        ui.card(|ui| {
+            ui.heading("Choices");
+            ui.chips(&mut self.filters);
+            ui.checkbox("I agree", &mut self.agree);
+            ui.radio("Free", &mut self.plan, 0);
+            ui.radio("Paid", &mut self.plan, 1);
+            ui.divider();
+            ui.stepper("Seats", &mut self.count, 1..=20);
+            ui.badge("Inbox", 7);
+        });
+        if ui.button("Show dialog") {
+            self.dialog = true;
+        }
+        let mut confirmed = false;
+        ui.dialog("Save changes?", &mut self.dialog, |ui, open| {
+            ui.label("This is a dialog. Tap outside to close it.");
+            if ui.button("Save") {
+                confirmed = true;
+                *open = false;
+            }
+        });
+        if confirmed {
+            ui.toast("Saved 🎉");
+            randroid::log("saved");
+        }
+    }
 }

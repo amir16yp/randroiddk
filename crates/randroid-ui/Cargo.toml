@@ -8,5 +8,4 @@ description = "A small, responsive immediate-mode GUI for randroid apps"
 randroid = { path = "../randroid" }
 
 [target.'cfg(target_os = "android")'.dependencies]
-fontdue = "0.9"
 randroid-gles = { path = "../randroid-gles" }

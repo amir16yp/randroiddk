@@ -8,6 +8,8 @@ pub struct App {
     pub version_code: u32,
     pub version_name: String,
     pub debuggable: bool,
+    /// Full permission names.
+    pub permissions: Vec<String>,
 }
 
 fn android(id: u32, name: &'static str, value: Value) -> Attr {
@@ -30,6 +32,8 @@ pub fn build(app: &App) -> Vec<u8> {
             android(0x0101_0010, "exported", Value::Bool(true)),
             // orientation | keyboardHidden | screenLayout | screenSize
             android(0x0101_001f, "configChanges", Value::Flags(0x05a0)),
+            // adjustResize, so the keyboard is reported in the insets.
+            android(0x0101_022b, "windowSoftInputMode", Value::Flags(0x10)),
         ],
         vec![
             el(
@@ -77,6 +81,9 @@ pub fn build(app: &App) -> Vec<u8> {
             android(0x0101_021c, "versionName", Value::Str(app.version_name.clone())),
             Attr { id: None, name: "package", value: Value::Str(app.package.clone()) },
         ],
-        vec![uses_sdk, application],
+        std::iter::once(uses_sdk)
+            .chain(app.permissions.iter().map(|p| el("uses-permission", vec![name(p)], vec![])))
+            .chain([application])
+            .collect(),
     ))
 }

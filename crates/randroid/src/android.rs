@@ -1,6 +1,11 @@
-use crate::{jni, sys, Event, Frame, Insets, Metrics, Touch};
+use crate::{
+    jni::{Java, TextField},
+    permission_names, sys, utf16_index, Event, Frame, InputKind, Insets, Metrics, PermissionState, TextInput,
+    Touch,
+};
 use std::{
     any::Any,
+    collections::HashMap,
     ffi::{c_int, c_void, CString},
     ptr,
     sync::{
@@ -63,6 +68,30 @@ struct Shared {
     events: Mutex<Vec<Event>>,
     /// Write end of the pipe that wakes the UI thread; 0 if there is none.
     to_ui: AtomicI32,
+    commands: Mutex<Vec<Command>>,
+    input: Mutex<InputShared>,
+    /// Permissions asked for in this run; true while the dialog is up.
+    asked: Mutex<HashMap<String, bool>>,
+    java: std::sync::OnceLock<Java>,
+    sdk: AtomicI32,
+}
+
+/// Work only the UI thread may do.
+enum Command {
+    LightBars(bool),
+    StartInput { generation: u32, text: String, cursor: usize, kind: InputKind },
+    SetText { generation: u32, text: String },
+    SetCursor(usize),
+    PollInput,
+    StopInput,
+    Request(Vec<String>),
+}
+
+#[derive(Default)]
+struct InputShared {
+    /// Bumped whenever the app replaces the text, so stale reads are ignored.
+    generation: u32,
+    latest: Option<TextInput>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -85,16 +114,110 @@ impl App {
 
     /// Screen density, system bar insets and theme.
     pub fn metrics(&self) -> Metrics {
-        lock(&self.0.metrics).unwrap_or(Metrics { density: 1.0, insets: Insets::default(), dark: false })
+        lock(&self.0.metrics).unwrap_or(Metrics { density: 1.0, insets: Insets::default(), dark: false, rtl: false })
+    }
+
+    fn send(&self, command: Command) {
+        let fd = self.0.to_ui.load(Ordering::Acquire);
+        if fd > 0 {
+            let mut queue = lock(&self.0.commands);
+            queue.push(command);
+            // One byte per batch is enough to wake the UI thread.
+            if queue.len() == 1 {
+                let byte = 1u8;
+                unsafe { sys::write(fd, ptr::from_ref(&byte).cast(), 1) };
+            }
+        }
+    }
+
+    /// Java access, for [`crate::text`].
+    pub(crate) fn java(&self) -> &Java {
+        self.0.java.get().expect("set before the app thread starts")
     }
 
     /// Asks for dark status and navigation bar icons, for light backgrounds.
     pub fn set_light_system_bars(&self, light: bool) {
-        let fd = self.0.to_ui.load(Ordering::Acquire);
-        if fd > 0 {
-            let byte = u8::from(light);
-            unsafe { sys::write(fd, ptr::from_ref(&byte).cast(), 1) };
+        self.send(Command::LightBars(light));
+    }
+
+    fn next_generation(&self) -> u32 {
+        let mut input = lock(&self.0.input);
+        input.generation += 1;
+        input.latest = None;
+        input.generation
+    }
+
+    /// Shows the keyboard, editing `text` with the cursor at byte `cursor`.
+    /// Any script and input method works.
+    pub fn start_text_input(&self, text: &str, cursor: usize, kind: InputKind) {
+        let generation = self.next_generation();
+        self.send(Command::StartInput {
+            generation,
+            text: text.to_owned(),
+            cursor: utf16_index(text, cursor),
+            kind,
+        });
+    }
+
+    /// Replaces the text being edited and puts the cursor at its end.
+    pub fn set_input_text(&self, text: &str) {
+        let generation = self.next_generation();
+        self.send(Command::SetText { generation, text: text.to_owned() });
+    }
+
+    pub fn set_input_cursor(&self, text: &str, cursor: usize) {
+        self.send(Command::SetCursor(utf16_index(text, cursor)));
+    }
+
+    /// The text as the keyboard last left it. Call once a frame while editing.
+    pub fn text_input(&self) -> Option<TextInput> {
+        self.send(Command::PollInput);
+        let mut input = lock(&self.0.input);
+        let state = input.latest.clone();
+        if let Some(latest) = &mut input.latest {
+            latest.submitted = false;
         }
+        state
+    }
+
+    pub fn stop_text_input(&self) {
+        self.next_generation();
+        self.send(Command::StopInput);
+    }
+
+    /// Where a permission stands. Takes short names such as `"camera"`; see
+    /// [`permission_names`].
+    pub fn permission(&self, name: &str) -> PermissionState {
+        let mut names = permission_names(name);
+        // Before Android 13, notifications needed no permission.
+        if self.0.sdk.load(Ordering::Relaxed) < 33 {
+            names.retain(|n| n != "android.permission.POST_NOTIFICATIONS");
+            if names.is_empty() {
+                return PermissionState::Granted;
+            }
+        }
+        // For location, approximate access alone is still access.
+        if names.iter().any(|n| self.java().is_granted(n)) {
+            return PermissionState::Granted;
+        }
+        let asked = lock(&self.0.asked);
+        match names.first().and_then(|n| asked.get(n)) {
+            Some(true) => PermissionState::Pending,
+            Some(false) => PermissionState::Denied,
+            None => PermissionState::NotAsked,
+        }
+    }
+
+    /// Shows the system dialog. It returns at once; watch [`App::permission`].
+    /// The permission must also be listed in `Cargo.toml`, or Android refuses
+    /// it without asking.
+    pub fn request_permission(&self, name: &str) {
+        if self.permission(name) == PermissionState::Granted {
+            return;
+        }
+        let names = permission_names(name);
+        lock(&self.0.asked).extend(names.iter().map(|n| (n.clone(), true)));
+        self.send(Command::Request(names));
     }
 
     /// Lends the window to a GPU renderer. Returns `None` while nothing is
@@ -141,6 +264,7 @@ struct State {
     queue: *mut sys::AInputQueue,
     /// Read end of the pipe from the app thread.
     from_app: c_int,
+    field: Option<(u32, TextField)>,
 }
 
 unsafe fn state<'a>(activity: *mut sys::ANativeActivity) -> &'a mut State {
@@ -173,6 +297,9 @@ unsafe fn update_metrics(a: *mut sys::ANativeActivity) {
     sys::AConfiguration_fromAssetManager(config, (*a).assetManager);
     let dpi = sys::AConfiguration_getDensity(config);
     let dark = sys::AConfiguration_getUiModeNight(config) == 2;
+    let mut language = [0 as std::ffi::c_char; 2];
+    sys::AConfiguration_getLanguage(config, language.as_mut_ptr());
+    let rtl = matches!(&language.map(|c| c as u8), b"he" | b"iw" | b"ar" | b"fa" | b"ur" | b"yi" | b"ji");
     sys::AConfiguration_delete(config);
 
     let mut metrics = lock(&state(a).shared.metrics);
@@ -180,12 +307,17 @@ unsafe fn update_metrics(a: *mut sys::ANativeActivity) {
     *metrics = Some(Metrics {
         // Values of 0 and 0xffff and up mean "unspecified".
         density: if (1..0xfffe).contains(&dpi) { dpi as f32 / 160.0 } else { 1.0 },
-        insets: jni::system_insets((*a).env.cast(), (*a).clazz.cast()).unwrap_or(previous),
+        insets: state(a).shared.java.get().and_then(Java::system_insets).unwrap_or(previous),
         dark,
+        rtl,
     });
 }
 
-unsafe extern "C" fn on_focus(a: *mut sys::ANativeActivity, _: c_int) {
+unsafe extern "C" fn on_focus(a: *mut sys::ANativeActivity, focused: c_int) {
+    // Focus returning means any permission dialog has been answered.
+    if focused != 0 {
+        lock(&state(a).shared.asked).values_mut().for_each(|pending| *pending = false);
+    }
     update_metrics(a);
 }
 
@@ -258,9 +390,53 @@ unsafe extern "C" fn on_queue_destroyed(a: *mut sys::ANativeActivity, queue: *mu
 /// Runs on the UI thread, which is the only one allowed to touch views.
 unsafe extern "C" fn on_request(fd: c_int, _events: c_int, data: *mut c_void) -> c_int {
     let activity = data.cast::<sys::ANativeActivity>();
-    let mut light = 0u8;
-    if sys::read(fd, ptr::from_mut(&mut light).cast(), 1) == 1 {
-        jni::set_light_bars((*activity).env.cast(), (*activity).clazz.cast(), light != 0);
+    let mut byte = 0u8;
+    sys::read(fd, ptr::from_mut(&mut byte).cast(), 1);
+    let state = state(activity);
+    let shared = state.shared.clone();
+    let Some(java) = shared.java.get() else { return 1 };
+    let commands = std::mem::take(&mut *lock(&shared.commands));
+    for command in commands {
+        match command {
+            Command::LightBars(light) => java.set_light_bars(light),
+            Command::StartInput { generation, text, cursor, kind } => {
+                if let Some((_, old)) = state.field.take() {
+                    java.close_field(old);
+                }
+                state.field = java.open_field(&text, cursor, kind).map(|f| (generation, f));
+            }
+            Command::SetText { generation, text } => {
+                if let Some((current, field)) = &mut state.field {
+                    *current = generation;
+                    java.set_text(field, &text);
+                }
+            }
+            Command::SetCursor(cursor) => {
+                if let Some((_, field)) = &mut state.field {
+                    java.set_cursor(field, cursor);
+                    // A tap also brings back a dismissed keyboard.
+                    field.show = 5;
+                }
+            }
+            Command::PollInput => {
+                if let Some((generation, field)) = &mut state.field {
+                    let read = java.read_field(field);
+                    let mut input = lock(&shared.input);
+                    if let (Some(mut read), true) = (read, *generation == input.generation) {
+                        read.submitted |= input.latest.as_ref().is_some_and(|l| l.submitted);
+                        input.latest = Some(read);
+                    }
+                }
+                // The keyboard changes the insets without any other callback.
+                update_metrics(activity);
+            }
+            Command::StopInput => {
+                if let Some((_, field)) = state.field.take() {
+                    java.close_field(field);
+                }
+            }
+            Command::Request(names) => java.request_permissions(&names),
+        }
     }
     1
 }
@@ -279,6 +455,9 @@ unsafe extern "C" fn on_destroy(a: *mut sys::ANativeActivity) {
         sys::close(state.from_app);
         sys::close(to_ui);
     }
+    if let (Some(java), Some((_, field))) = (state.shared.java.get(), state.field.take()) {
+        java.close_field(field);
+    }
 }
 
 /// Called by the [`main!`](crate::main) macro.
@@ -290,6 +469,14 @@ pub unsafe fn on_create(activity: *mut c_void, entry: fn(&App)) {
     std::panic::set_hook(Box::new(|info| log(&info.to_string())));
 
     let shared = Arc::new(Shared::default());
+    let native = &*activity;
+    shared.sdk.store(native.sdkVersion, Ordering::Relaxed);
+    match Java::new(native.vm.cast(), native.clazz.cast()) {
+        Some(java) => {
+            let _ = shared.java.set(java);
+        }
+        None => return log("could not reach Java"),
+    }
     shared.running.store(true, Ordering::Release);
 
     let callbacks = &mut *(*activity).callbacks;
@@ -324,11 +511,13 @@ pub unsafe fn on_create(activity: *mut c_void, entry: fn(&App)) {
     // outlives it.
     let address = activity as usize;
     let thread = thread::spawn(move || {
+        // Stays attached until the thread ends.
+        app.java().attach();
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| entry(&app)));
         if app.running() {
             sys::ANativeActivity_finish(address as *mut sys::ANativeActivity);
         }
     });
-    let state = State { shared, thread: Some(thread), queue: ptr::null_mut(), from_app: fds[0] };
+    let state = State { shared, thread: Some(thread), queue: ptr::null_mut(), from_app: fds[0], field: None };
     (*activity).instance = Box::into_raw(Box::new(state)).cast();
 }

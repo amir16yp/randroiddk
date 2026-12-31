@@ -6,13 +6,21 @@ extern crate unwinding;
 
 mod frame;
 pub use frame::{rgb, Frame};
+mod input;
+pub use input::{byte_index, utf16_index, InputKind, TextInput};
+mod permissions;
+pub use permissions::{permission_names, PermissionState};
 
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]
+mod device;
+#[cfg(target_os = "android")]
 mod jni;
 #[cfg(target_os = "android")]
 mod sys;
+#[cfg(target_os = "android")]
+pub mod text;
 #[cfg(target_os = "android")]
 pub use android::{log, on_create, App, Attachment, NativeWindow};
 
@@ -41,12 +49,34 @@ pub struct Metrics {
     pub insets: Insets,
     /// The system is set to dark mode.
     pub dark: bool,
+    /// The system language is written right to left.
+    pub rtl: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub enum Event {
     /// One finger, in window pixels. `id` stays stable while it is down.
     Touch { kind: Touch, id: i32, x: f32, y: f32 },
+}
+
+/// The result of something that needs a permission.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Access<T> {
+    Ready(T),
+    /// The permission dialog is up; try again later.
+    Asking,
+    Denied,
+    /// Allowed, but there is nothing to give.
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Location {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub accuracy_metres: f32,
+    /// How long ago the fix was taken.
+    pub age_seconds: u64,
 }
 
 /// Declares the app's entry point. The function runs on its own thread and

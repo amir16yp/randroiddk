@@ -10,6 +10,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 crc32fast = "1"
+randroid = { path = "../randroid" }
 randroid-adb = { path = "../randroid-adb" }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 ring = "0.17"

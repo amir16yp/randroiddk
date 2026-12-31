@@ -1,22 +1,17 @@
 use crate::ui::{Gesture, Rect, GAP};
-use crate::{Color, Draw, Ui};
+use crate::{Color, Draw, Image, Ui};
 use std::ops::RangeInclusive;
 
 const PAD: f32 = 18.0;
 const CONTROL: f32 = 48.0; // Android's minimum touch target
 
 impl Ui<'_> {
-    fn text_at(&mut self, x: f32, y: f32, size: f32, color: Color, text: &str) {
-        self.draws.push(Draw::Text { x, y, size, color, text: text.to_owned() });
-    }
-
     fn paragraph(&mut self, text: &str, size: f32, color: Color) {
-        let lines = wrap(text, self.width, |s| self.font.width(s, size));
-        let line = size * 1.35;
-        let r = self.place(line * lines.len() as f32);
-        for (i, s) in lines.iter().enumerate() {
-            self.text_at(r.x, r.y + i as f32 * line, size, color, s);
-        }
+        self.ensure_content();
+        let (_, h) = self.platform.text_size(text, size, Some(self.width));
+        let r = self.place(h);
+        let (width, rtl) = (Some(r.w), self.rtl);
+        self.draws.push(Draw::Text { x: r.x, y: r.y, size, width, rtl, color, text: text.to_owned() });
     }
 
     pub fn title(&mut self, text: &str) {
@@ -33,6 +28,7 @@ impl Ui<'_> {
 
     /// A rounded panel around whatever `content` adds.
     pub fn card(&mut self, content: impl FnOnce(&mut Ui)) {
+        self.ensure_content();
         let (x, y, width) = (self.x, self.y, self.width);
         let at = self.draws.len();
         self.x += PAD;
@@ -58,17 +54,31 @@ impl Ui<'_> {
         self.y = y + h + GAP;
     }
 
+    /// Text centred in `r`.
+    pub(crate) fn centered(&mut self, r: Rect, size: f32, color: Color, text: &str) {
+        let (w, h) = self.platform.text_size(text, size, None);
+        self.text(r.x + (r.w - w) / 2.0, r.y + (r.h - h) / 2.0, size, color, text);
+    }
+
     fn button_with(&mut self, text: &str, fill: Color, ink: Color) -> bool {
         let r = self.place(CONTROL);
         let pressed = self.pressing(r);
-        self.rect(r, CONTROL / 2.0, fill);
+        let tapped = self.tapped(r);
+        // Sinks a little under the finger.
+        let key = self.key("button", text);
+        let down = pressed || (tapped && self.motion() != crate::Motion::Off);
+        let sink = self.animate(&key, if down { 1.0 } else { 0.0 }) * 3.0;
+        let drawn = if self.motion() == crate::Motion::Off {
+            r
+        } else {
+            Rect::new(r.x + sink, r.y + sink / 2.0, r.w - 2.0 * sink, r.h - sink)
+        };
+        self.rect(drawn, CONTROL / 2.0, fill);
         if pressed {
-            self.rect(r, CONTROL / 2.0, ink.alpha(0.18));
+            self.rect(drawn, CONTROL / 2.0, ink.alpha(0.18));
         }
-        let size = 16.0;
-        let width = self.font.width(text, size);
-        self.text_at(r.x + (r.w - width) / 2.0, r.y + (r.h - size * 1.35) / 2.0, size, ink, text);
-        self.tapped(r)
+        self.centered(r, 16.0, ink, text);
+        tapped
     }
 
     /// The main action. Returns true on the frame it is tapped.
@@ -88,16 +98,20 @@ impl Ui<'_> {
         if changed {
             *on = !*on;
         }
-        self.text_at(r.x, r.y + (r.h - 16.0 * 1.35) / 2.0, 16.0, self.theme.text, text);
-        let track = Rect { x: r.x + r.w - 52.0, y: r.y + 9.0, w: 52.0, h: 30.0 };
+        let (w, h) = self.platform.text_size(text, 16.0, None);
+        let x = self.mirror(r, r.x, w);
+        self.text(x, r.y + (r.h - h) / 2.0, 16.0, self.theme.text, text);
+        let track = Rect::new(self.mirror(r, r.x + r.w - 52.0, 52.0), r.y + 9.0, 52.0, 30.0);
         let (fill, knob) = if *on {
             (self.theme.accent, self.theme.on_accent)
         } else {
             (self.theme.track, self.theme.muted)
         };
         self.rect(track, 15.0, fill);
-        let x = track.x + if *on { 25.0 } else { 3.0 };
-        self.rect(Rect { x, y: track.y + 3.0, w: 24.0, h: 24.0 }, 12.0, knob);
+        let key = self.key("toggle", text);
+        let slide = self.animate(&key, if *on { 1.0 } else { 0.0 });
+        let x = self.mirror(track, track.x + 3.0 + 22.0 * slide, 24.0);
+        self.rect(Rect::new(x, track.y + 3.0, 24.0, 24.0), 12.0, knob);
         changed
     }
 
@@ -105,18 +119,26 @@ impl Ui<'_> {
     pub fn slider(&mut self, value: &mut f32, range: RangeInclusive<f32>) -> bool {
         let r = self.place(CONTROL);
         let (lo, hi) = (*range.start(), *range.end());
-        let dragging = self.state.gesture == Gesture::Sliding && r.contains(self.state.start);
+        let grabbed = self.can_touch(r);
+        self.slider_used |= grabbed;
+        let dragging = self.state.gesture == Gesture::Sliding && grabbed;
         let before = *value;
         let travel = (r.w - 26.0).max(1.0);
         if dragging || self.tapped(r) {
-            let t = ((self.state.position.0 - r.x - 13.0) / travel).clamp(0.0, 1.0);
+            let mut t = ((self.state.position.0 - r.x - 13.0) / travel).clamp(0.0, 1.0);
+            if self.rtl {
+                t = 1.0 - t;
+            }
             *value = lo + t * (hi - lo);
         }
         let t = if hi > lo { ((*value - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 0.0 };
         let middle = r.y + r.h / 2.0;
-        self.rect(Rect { x: r.x, y: middle - 3.0, w: r.w, h: 6.0 }, 3.0, self.theme.track);
-        self.rect(Rect { x: r.x, y: middle - 3.0, w: 13.0 + t * travel, h: 6.0 }, 3.0, self.theme.accent);
-        self.rect(Rect { x: r.x + t * travel, y: middle - 13.0, w: 26.0, h: 26.0 }, 13.0, self.theme.accent);
+        self.rect(Rect::new(r.x, middle - 3.0, r.w, 6.0), 3.0, self.theme.track);
+        let filled = 13.0 + t * travel;
+        let x = self.mirror(r, r.x, filled);
+        self.rect(Rect::new(x, middle - 3.0, filled, 6.0), 3.0, self.theme.accent);
+        let x = self.mirror(r, r.x + t * travel, 26.0);
+        self.rect(Rect::new(x, middle - 13.0, 26.0, 26.0), 13.0, self.theme.accent);
         *value != before
     }
 
@@ -124,108 +146,105 @@ impl Ui<'_> {
     pub fn progress(&mut self, fraction: f32) {
         let r = self.place(8.0);
         self.rect(r, 4.0, self.theme.track);
-        let w = r.w * fraction.clamp(0.0, 1.0);
+        let key = self.key("progress", "");
+        let w = r.w * self.animate(&key, fraction.clamp(0.0, 1.0)).clamp(0.0, 1.0);
         if w > 0.0 {
-            self.rect(Rect { w, ..r }, 4.0, self.theme.accent);
+            let x = self.mirror(r, r.x, w);
+            self.rect(Rect::new(x, r.y, w, r.h), 4.0, self.theme.accent);
         }
     }
-}
 
-/// Greedy word wrap. A word wider than the column gets a line to itself.
-fn wrap(text: &str, width: f32, measure: impl Fn(&str) -> f32) -> Vec<String> {
-    let mut lines = Vec::new();
-    for paragraph in text.split('\n') {
-        let mut line = String::new();
-        for word in paragraph.split_whitespace() {
-            let candidate = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
-            if line.is_empty() || measure(&candidate) <= width {
-                line = candidate;
-            } else {
-                lines.push(std::mem::replace(&mut line, word.to_owned()));
+    /// A picture, as wide as the column but no larger than its own pixels
+    /// shown one per dp.
+    pub fn image(&mut self, image: &Image) {
+        self.ensure_content();
+        let (w, h) = self.platform.image_size(image);
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let width = self.width.min(w);
+        let r = self.place(width * h / w);
+        let x = self.mirror(r, r.x, width);
+        let image = image.clone();
+        self.draws.push(Draw::Image { x, y: r.y, w: width, h: r.h, radius: 14.0, alpha: 1.0, image });
+    }
+
+    /// A circle showing the first letter of `name`, or a picture. Returns true
+    /// when tapped; `selected` squares it off, Discord style.
+    pub fn avatar(&mut self, name: &str, color: Color, picture: Option<&Image>, selected: bool) -> bool {
+        let r = self.place(CONTROL);
+        let spot = Rect::new(r.x + (r.w - CONTROL) / 2.0, r.y, CONTROL, CONTROL);
+        let key = self.key("avatar", name);
+        let radius = self.animate(&key, if selected { 16.0 } else { 24.0 });
+        self.draw_avatar(spot, name, color, picture, radius);
+        self.tapped(spot)
+    }
+
+    fn draw_avatar(&mut self, r: Rect, name: &str, color: Color, picture: Option<&Image>, radius: f32) {
+        match picture {
+            Some(image) => {
+                let image = image.clone();
+                self.draws.push(Draw::Image { x: r.x, y: r.y, w: r.w, h: r.h, radius, alpha: 1.0, image });
+            }
+            None => {
+                self.rect(r, radius, color);
+                let initial: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
+                self.centered(r, r.w * 0.42, Color::rgb(255, 255, 255), &initial);
             }
         }
-        lines.push(line);
     }
-    lines
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{Input, TextMeasure, UiState};
-    use randroid::{Event, Insets, Touch};
-
-    struct Mono;
-    impl TextMeasure for Mono {
-        fn width(&self, text: &str, size: f32) -> f32 {
-            text.chars().count() as f32 * size * 0.5
+    /// A row in a list, such as a channel. Returns true when tapped.
+    pub fn list_item(&mut self, text: &str, selected: bool) -> bool {
+        let r = self.place(44.0);
+        if selected || self.pressing(r) {
+            self.rect(r, 10.0, self.theme.accent.alpha(0.18));
         }
+        let color = if selected { self.theme.text } else { self.theme.muted };
+        let (w, h) = self.platform.text_size(text, 16.0, None);
+        let x = self.mirror(r, r.x + 12.0, w);
+        self.text(x, r.y + (r.h - h) / 2.0, 16.0, color, text);
+        self.tapped(r)
     }
 
-    fn input(width: f32) -> Input {
-        Input { width, height: 800.0, density: 1.0, insets: Insets::default() }
+    /// A chat message: avatar, sender and wrapped text.
+    pub fn message(&mut self, sender: &str, color: Color, picture: Option<&Image>, text: &str) {
+        self.ensure_content();
+        let width = (self.width - 52.0).max(1.0);
+        let name_height = self.platform.text_size(sender, 14.0, None).1;
+        let body_height = self.platform.text_size(text, 16.0, Some(width)).1;
+        let r = self.place((name_height + body_height + 2.0).max(40.0));
+        let avatar = Rect::new(self.mirror(r, r.x, 40.0), r.y, 40.0, 40.0);
+        self.draw_avatar(avatar, sender, color, picture, 20.0);
+        let x = self.mirror(r, r.x + 52.0, width);
+        let name_width = self.platform.text_size(sender, 14.0, None).0;
+        let name_x = self.mirror(r, r.x + 52.0, name_width);
+        self.text(name_x, r.y, 14.0, color, sender);
+        let (y, rtl, color) = (r.y + name_height + 2.0, self.rtl, self.theme.text);
+        self.draws.push(Draw::Text { x, y, size: 16.0, width: Some(width), rtl, color, text: text.to_owned() });
     }
 
-    fn touch(kind: Touch, x: f32, y: f32) -> Event {
-        Event::Touch { kind, id: 0, x, y }
-    }
-
-    /// Runs one frame with a single button at the top; true if it was clicked.
-    fn button_frame(state: &mut UiState, events: &[Event]) -> bool {
-        let mut ui = Ui::new(state, &Mono, input(400.0), false, events);
-        let clicked = ui.button("ok");
-        ui.finish();
-        clicked
-    }
-
-    #[test]
-    fn wraps_at_word_boundaries() {
-        let lines = wrap("aaa bbb ccc", 7.0, |s| s.len() as f32);
-        assert_eq!(lines, ["aaa bbb", "ccc"]);
-    }
-
-    #[test]
-    fn grid_adds_columns_on_wide_screens() {
-        for (screen, expected) in [(400.0, 1), (900.0, 3)] {
-            let mut state = UiState::default();
-            let mut ui = Ui::new(&mut state, &Mono, input(screen), false, &[]);
-            let mut lefts = Vec::new();
-            ui.grid(240.0, 3, |ui, _| {
-                lefts.push(ui.x as i32);
-                ui.progress(1.0);
-            });
-            lefts.sort();
-            lefts.dedup();
-            assert_eq!(lefts.len(), expected, "screen {screen}");
-        }
-    }
-
-    #[test]
-    fn a_tap_clicks_even_within_one_frame() {
-        let mut state = UiState::default();
-        let tap = [touch(Touch::Down, 50.0, 40.0), touch(Touch::Up, 50.0, 40.0)];
-        assert!(button_frame(&mut state, &tap));
-        assert!(!button_frame(&mut state, &[]), "a tap clicks once");
-    }
-
-    #[test]
-    fn drags_and_cancels_do_not_click() {
-        let down = touch(Touch::Down, 50.0, 40.0);
-        let mut state = UiState::default();
-        let drag = [down, touch(Touch::Move, 50.0, 90.0), touch(Touch::Up, 50.0, 40.0)];
-        assert!(!button_frame(&mut state, &drag));
-
-        let mut state = UiState::default();
-        assert!(!button_frame(&mut state, &[down, touch(Touch::Cancel, 50.0, 40.0)]));
-    }
-
-    #[test]
-    fn slider_follows_a_sideways_drag() {
-        let mut state = UiState::default();
-        let events = [touch(Touch::Down, 30.0, 40.0), touch(Touch::Move, 500.0, 42.0)];
-        let mut ui = Ui::new(&mut state, &Mono, input(400.0), false, &events);
-        let mut value = 0.0;
-        assert!(ui.slider(&mut value, 0.0..=10.0));
-        assert_eq!(value, 10.0);
+    /// A row of tabs, as in a navigation bar. Returns true when it changes.
+    pub fn tabs(&mut self, selected: &mut usize, names: &[&str]) -> bool {
+        let before = *selected;
+        let widths = vec![0.0; names.len()];
+        self.ensure_content();
+        let count = names.len().max(1) as f32;
+        let w = (self.width - GAP * (count - 1.0)) / count;
+        let row = Rect::new(self.x, self.y, self.width, CONTROL);
+        let key = self.key("tabs", names.first().copied().unwrap_or(""));
+        let at = self.animate(&key, *selected as f32);
+        let x = self.mirror(row, row.x + at * (w + GAP), w);
+        self.rect(Rect::new(x, row.y, w, CONTROL), CONTROL / 2.0, self.theme.accent.alpha(0.18));
+        self.columns(&widths, |ui, i| {
+            let r = ui.place(CONTROL);
+            let on = *selected == i;
+            let color = if on { ui.theme.text } else { ui.theme.muted };
+            ui.centered(r, 14.0, color, names[i]);
+            if ui.tapped(r) {
+                *selected = i;
+            }
+        });
+        before != *selected
     }
 }

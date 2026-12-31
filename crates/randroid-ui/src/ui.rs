@@ -1,16 +1,18 @@
 //! Frame state, gestures and layout. Everything here is in dp and has no
 //! platform dependency.
 
-use crate::{Color, Theme};
-use randroid::{Event, Insets, Touch};
+use crate::motion::Spring;
+use crate::{Color, Image, Motion, Theme};
+use randroid::{Event, InputKind, Insets, TextInput, Touch};
+use std::collections::{HashMap, HashSet};
 
 /// Finger travel before a press becomes a drag.
 const SLOP: f32 = 8.0;
-const MARGIN: f32 = 20.0;
+pub(crate) const MARGIN: f32 = 20.0;
 const MAX_WIDTH: f32 = 960.0;
 pub(crate) const GAP: f32 = 12.0;
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct Rect {
     pub x: f32,
     pub y: f32,
@@ -19,6 +21,10 @@ pub(crate) struct Rect {
 }
 
 impl Rect {
+    pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+
     pub fn contains(&self, (x, y): (f32, f32)) -> bool {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
     }
@@ -29,12 +35,23 @@ impl Rect {
 pub enum Draw {
     /// A rounded rectangle. `blur` softens the edge, for shadows.
     Rect { x: f32, y: f32, w: f32, h: f32, radius: f32, blur: f32, color: Color },
-    /// A single line of text with `y` at the top of the line box.
-    Text { x: f32, y: f32, size: f32, color: Color, text: String },
+    /// Text with its top left corner at `x`, `y`. With `width` it wraps.
+    Text { x: f32, y: f32, size: f32, width: Option<f32>, rtl: bool, color: Color, text: String },
+    Image { x: f32, y: f32, w: f32, h: f32, radius: f32, alpha: f32, image: Image },
+    /// Limits drawing to a rectangle until the matching `Unclip`.
+    Clip { x: f32, y: f32, w: f32, h: f32 },
+    Unclip,
 }
 
-pub trait TextMeasure {
-    fn width(&self, text: &str, size: f32) -> f32;
+/// What the layout needs to know from the system.
+pub trait Platform {
+    /// Size of the text, wrapped to `width` if given.
+    fn text_size(&self, text: &str, size: f32, width: Option<f32>) -> (f32, f32);
+    /// Cursor position at byte `index` of a single line.
+    fn caret_x(&self, text: &str, size: f32, index: usize) -> f32;
+    fn index_at(&self, text: &str, size: f32, x: f32) -> usize;
+    /// In pixels.
+    fn image_size(&self, image: &Image) -> (f32, f32);
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -45,6 +62,19 @@ pub struct Input {
     /// Pixels per dp.
     pub density: f32,
     pub insets: Insets,
+    pub dark: bool,
+    pub rtl: bool,
+    /// Seconds from any fixed start, for animation.
+    pub time: f32,
+}
+
+/// What the text fields want from the keyboard.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InputRequest {
+    Start { text: String, cursor: usize, kind: InputKind },
+    SetText(String),
+    SetCursor(String, usize),
+    Stop,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -54,8 +84,24 @@ pub(crate) enum Gesture {
     /// Down, but not yet moved far enough to tell what it is.
     Pending,
     Scrolling,
-    /// Moving sideways, which only sliders care about.
+    /// Moving sideways: sliders and the drawer care.
     Sliding,
+}
+
+#[derive(Default)]
+pub(crate) struct Scroll {
+    pub offset: f32,
+    velocity: f32,
+    pub max: f32,
+    /// The user left it at the end.
+    pub at_end: bool,
+}
+
+pub(crate) struct Focus {
+    pub id: String,
+    /// The value as last agreed with the keyboard.
+    pub synced: String,
+    pub cursor: usize,
 }
 
 /// What survives between frames.
@@ -66,30 +112,55 @@ pub struct UiState {
     pub(crate) start: (f32, f32),
     pub(crate) position: (f32, f32),
     pub(crate) released: bool,
-    scroll: f32,
-    velocity: f32,
-    max_scroll: f32,
-    /// Overrides the system theme when set.
+    /// Vertical finger movement this frame.
+    drag: f32,
+    pub(crate) scrolls: HashMap<String, Scroll>,
+    /// Heights of bottom panels, measured last frame.
+    pub(crate) heights: HashMap<String, f32>,
+    pub(crate) sidebars_width: f32,
+    pub(crate) drawer_open: bool,
+    pub(crate) focus: Option<Focus>,
+    /// Set by the host before each frame while a field has focus.
+    pub keyboard: Option<TextInput>,
+    /// Drained by the host after each frame.
+    pub requests: Vec<InputRequest>,
+    /// Override the system theme and writing direction when set.
     pub dark: Option<bool>,
+    pub rtl: Option<bool>,
+    pub(crate) motion: Motion,
+    pub(crate) springs: HashMap<String, Spring>,
+    pub(crate) frame: u64,
+    time: f32,
+    /// Expanders and dropdowns that are open.
+    pub(crate) open: HashSet<String>,
+    /// A dialog was up last frame.
+    pub(crate) modal: bool,
+    /// Text and when it leaves.
+    pub(crate) toast: Option<(String, f32)>,
 }
 
 impl UiState {
+    /// True while a text field has focus.
+    pub fn editing(&self) -> bool {
+        self.focus.is_some()
+    }
+
     fn handle(&mut self, events: &[Event], density: f32) {
         // A gesture that ended last frame is over now.
         if self.released {
             self.released = false;
             self.gesture = Gesture::None;
         }
-        let mut scrolled = 0.0;
+        self.drag = 0.0;
         for &Event::Touch { kind, id, x, y } in events {
             let at = (x / density, y / density);
             if kind == Touch::Down && self.pointer.is_none() {
                 self.pointer = Some(id);
                 self.start = at;
                 self.position = at;
-                self.velocity = 0.0;
                 self.gesture = Gesture::Pending;
                 self.released = false;
+                self.scrolls.values_mut().for_each(|s| s.velocity = 0.0);
                 continue;
             }
             if self.pointer != Some(id) {
@@ -100,7 +171,7 @@ impl UiState {
                 self.gesture = if dy.abs() > dx.abs() { Gesture::Scrolling } else { Gesture::Sliding };
             }
             if self.gesture == Gesture::Scrolling {
-                scrolled += self.position.1 - at.1;
+                self.drag += self.position.1 - at.1;
             }
             self.position = at;
             match kind {
@@ -115,15 +186,23 @@ impl UiState {
                 _ => {}
             }
         }
-        if self.gesture == Gesture::Scrolling {
-            self.scroll += scrolled;
-            self.velocity = scrolled;
+    }
+
+    /// Moves a scrolling region and returns its offset.
+    pub(crate) fn scroll(&mut self, id: &str, area: Rect, interactive: bool) -> f32 {
+        let dragged = self.gesture == Gesture::Scrolling && interactive && area.contains(self.start);
+        let drag = self.drag;
+        let scroll = self.scrolls.entry(id.to_owned()).or_insert_with(|| Scroll { at_end: true, ..Default::default() });
+        if dragged {
+            scroll.offset += drag;
+            scroll.velocity = drag;
         } else {
             // Coast after a flick.
-            self.scroll += self.velocity;
-            self.velocity *= 0.95;
+            scroll.offset += scroll.velocity;
+            scroll.velocity *= 0.95;
         }
-        self.scroll = self.scroll.clamp(0.0, self.max_scroll);
+        scroll.offset = scroll.offset.clamp(0.0, scroll.max);
+        scroll.offset
     }
 }
 
@@ -131,64 +210,170 @@ impl UiState {
 pub struct Ui<'a> {
     pub theme: Theme,
     pub(crate) state: &'a mut UiState,
-    pub(crate) font: &'a dyn TextMeasure,
+    pub(crate) platform: &'a dyn Platform,
     pub(crate) draws: Vec<Draw>,
+    /// The drawer, drawn above everything else.
+    pub(crate) overlay: Vec<Draw>,
+    pub(crate) rtl: bool,
     /// Left edge and width of the current column.
     pub(crate) x: f32,
     pub(crate) width: f32,
     /// Where the next widget goes.
     pub(crate) y: f32,
-    screen: (f32, f32),
-    top: f32,
-    bottom: f32,
+    /// Taps outside this are ignored.
+    pub(crate) clip: Rect,
+    pub(crate) interactive: bool,
+    pub(crate) screen: (f32, f32),
+    pub(crate) insets: (f32, f32, f32, f32),
+    /// What the panels have left over.
+    pub(crate) area: Rect,
+    pub(crate) in_panel: bool,
+    /// Set once the first widget outside any panel is placed.
+    content: Option<f32>,
+    stick: bool,
+    pub(crate) drawer_was_open: bool,
+    pub(crate) drawer_mode: bool,
+    pub(crate) drawer_width: f32,
+    pub(crate) sidebars_width: f32,
+    pub(crate) consumed: bool,
+    pub(crate) slider_used: bool,
+    pub(crate) focus_seen: bool,
+    pub(crate) time: f32,
+    pub(crate) dt: f32,
+    pub(crate) repeats: HashMap<String, u32>,
+    /// Drawn above the drawer: dialogs.
+    pub(crate) top: Vec<Draw>,
+    pub(crate) in_dialog: bool,
+    pub(crate) modal_next: bool,
 }
 
 impl<'a> Ui<'a> {
-    pub fn new(
-        state: &'a mut UiState,
-        font: &'a dyn TextMeasure,
-        input: Input,
-        system_dark: bool,
-        events: &[Event],
-    ) -> Self {
+    pub fn new(state: &'a mut UiState, platform: &'a dyn Platform, input: Input, events: &[Event]) -> Self {
         let d = input.density.max(0.1);
         state.handle(events, d);
+        state.frame += 1;
+        let dt = (input.time - state.time).clamp(0.0, 0.05);
+        state.time = input.time;
         let screen = (input.width / d, input.height / d);
-        let (left, right) = (input.insets.left as f32 / d, input.insets.right as f32 / d);
-        let (top, bottom) = (input.insets.top as f32 / d, input.insets.bottom as f32 / d);
-        let usable = (screen.0 - left - right - 2.0 * MARGIN).max(0.0);
-        let width = usable.min(MAX_WIDTH);
-        let theme = if state.dark.unwrap_or(system_dark) { Theme::dark() } else { Theme::light() };
-        let y = top + MARGIN - state.scroll;
+        let i = input.insets;
+        let insets = (i.left as f32 / d, i.top as f32 / d, i.right as f32 / d, i.bottom as f32 / d);
+        let area = Rect::new(
+            insets.0,
+            insets.1,
+            (screen.0 - insets.0 - insets.2).max(0.0),
+            (screen.1 - insets.1 - insets.3).max(0.0),
+        );
+        let drawer_mode = state.sidebars_width > 0.0 && area.w - state.sidebars_width < 360.0;
+        state.drawer_open &= drawer_mode;
+        let drawer_was_open = state.drawer_open;
+        let theme = if state.dark.unwrap_or(input.dark) { Theme::dark() } else { Theme::light() };
         Ui {
             theme,
-            state,
-            font,
+            rtl: state.rtl.unwrap_or(input.rtl),
+            platform,
             draws: Vec::new(),
-            x: left + MARGIN + (usable - width) / 2.0,
-            width,
-            y,
+            overlay: Vec::new(),
+            x: area.x,
+            width: area.w,
+            y: area.y,
+            clip: area,
+            interactive: !drawer_was_open,
             screen,
-            top,
-            bottom,
+            insets,
+            area,
+            in_panel: false,
+            content: None,
+            stick: false,
+            drawer_was_open,
+            drawer_mode,
+            drawer_width: 0.0,
+            sidebars_width: 0.0,
+            consumed: false,
+            slider_used: false,
+            focus_seen: false,
+            time: input.time,
+            dt,
+            repeats: HashMap::new(),
+            top: Vec::new(),
+            in_dialog: false,
+            modal_next: false,
+            state,
         }
+    }
+
+    /// Called before anything is placed outside a panel.
+    pub(crate) fn ensure_content(&mut self) {
+        if self.in_panel || self.content.is_some() {
+            return;
+        }
+        let area = self.area;
+        let interactive = !self.drawer_was_open;
+        let offset = self.state.scroll("content", area, interactive && !self.state.modal);
+        let usable = (area.w - 2.0 * MARGIN).max(0.0);
+        self.width = usable.min(MAX_WIDTH);
+        self.x = area.x + MARGIN + (usable - self.width) / 2.0;
+        self.y = area.y + MARGIN - offset;
+        self.clip = area;
+        self.interactive = interactive;
+        self.content = Some(offset);
+        self.draws.push(Draw::Clip { x: area.x, y: area.y, w: area.w, h: area.h });
+    }
+
+    /// Keeps the content at its end as it grows, like a chat, unless the user
+    /// has scrolled up.
+    pub fn stick_to_bottom(&mut self) {
+        self.stick = true;
     }
 
     /// Finishes the frame, returning what to draw.
     pub fn finish(mut self) -> Vec<Draw> {
-        let content = self.y + self.state.scroll + MARGIN - GAP + self.bottom;
-        self.state.max_scroll = (content - self.screen.1).max(0.0);
-        // Keep scrolled content from showing through the status bar.
-        if self.top > 0.0 {
-            let (w, h, color) = (self.screen.0, self.top, self.theme.background);
-            self.draws.push(Draw::Rect { x: 0.0, y: 0.0, w, h, radius: 0.0, blur: 0.0, color });
+        if let Some(offset) = self.content {
+            let height = self.y + offset - self.area.y - GAP + MARGIN;
+            let max = (height - self.area.h).max(0.0);
+            let scroll = self.state.scrolls.entry("content".into()).or_default();
+            // Measured against last frame's end, before the content grew.
+            scroll.at_end = scroll.offset >= scroll.max - 2.0;
+            if self.stick && scroll.at_end {
+                scroll.offset = max;
+            }
+            scroll.max = max;
+            self.draws.push(Draw::Unclip);
         }
+        if !self.state.modal {
+            self.finish_drawer();
+        } else {
+            self.state.sidebars_width = self.sidebars_width;
+        }
+
+        let tap = self.state.released && self.state.gesture == Gesture::Pending;
+        // Tapping empty space, or losing the field, puts the keyboard away.
+        let covered = self.state.drawer_open;
+        if self.state.focus.is_some() && (!self.focus_seen || covered || (tap && !self.consumed)) {
+            self.state.focus = None;
+            self.state.requests.push(InputRequest::Stop);
+        }
+        // Keep content from showing through the status bar.
+        if self.insets.1 > 0.0 && self.content.is_some() && self.area.y <= self.insets.1 {
+            let color = self.theme.background;
+            let (x, w, h) = (self.area.x, self.area.w, self.insets.1);
+            self.draws.push(Draw::Rect { x, y: 0.0, w, h, radius: 0.0, blur: 0.0, color });
+        }
+        self.draws.append(&mut self.overlay);
+        self.draws.append(&mut self.top);
+        self.finish_toast();
+        self.state.modal = self.modal_next;
+        let frame = self.state.frame;
+        self.state.springs.retain(|_, s| s.seen == frame);
         self.draws
     }
 
     /// Width available to the current column, in dp.
     pub fn width(&self) -> f32 {
-        self.width
+        if self.content.is_none() && !self.in_panel {
+            (self.area.w - 2.0 * MARGIN).clamp(0.0, MAX_WIDTH)
+        } else {
+            self.width
+        }
     }
 
     pub fn is_dark(&self) -> bool {
@@ -200,27 +385,58 @@ impl<'a> Ui<'a> {
         self.state.dark = Some(dark);
     }
 
-    /// Reserves a full-width row of height `h`.
+    pub fn is_rtl(&self) -> bool {
+        self.rtl
+    }
+
+    /// Mirrors the layout from the next frame on. Text direction is always
+    /// worked out from the text itself.
+    pub fn set_rtl(&mut self, rtl: bool) {
+        self.state.rtl = Some(rtl);
+    }
+
+    /// Reserves a row of height `h` across the current column.
     pub(crate) fn place(&mut self, h: f32) -> Rect {
-        let rect = Rect { x: self.x, y: self.y, w: self.width, h };
+        self.ensure_content();
+        let rect = Rect::new(self.x, self.y, self.width, h);
         self.y += h + GAP;
         rect
+    }
+
+    /// Flips a span `w` wide at `x` within `outer` for right-to-left layouts.
+    pub(crate) fn mirror(&self, outer: Rect, x: f32, w: f32) -> f32 {
+        if self.rtl {
+            outer.x + outer.x + outer.w - x - w
+        } else {
+            x
+        }
     }
 
     pub(crate) fn rect(&mut self, r: Rect, radius: f32, color: Color) {
         self.draws.push(Draw::Rect { x: r.x, y: r.y, w: r.w, h: r.h, radius, blur: 0.0, color });
     }
 
-    /// The finger is down on `r` and has not turned into a drag.
-    pub(crate) fn pressing(&self, r: Rect) -> bool {
-        self.state.gesture == Gesture::Pending && !self.state.released && r.contains(self.state.start)
+    pub(crate) fn text(&mut self, x: f32, y: f32, size: f32, color: Color, text: &str) {
+        self.draws.push(Draw::Text { x, y, size, width: None, rtl: false, color, text: text.to_owned() });
     }
 
-    pub(crate) fn tapped(&self, r: Rect) -> bool {
-        self.state.released
+    pub(crate) fn can_touch(&self, r: Rect) -> bool {
+        let covered = self.state.modal && !self.in_dialog;
+        !covered && self.interactive && r.contains(self.state.start) && self.clip.contains(self.state.start)
+    }
+
+    /// The finger is down on `r` and has not turned into a drag.
+    pub(crate) fn pressing(&self, r: Rect) -> bool {
+        self.state.gesture == Gesture::Pending && !self.state.released && self.can_touch(r)
+    }
+
+    pub(crate) fn tapped(&mut self, r: Rect) -> bool {
+        let tapped = self.state.released
             && self.state.gesture == Gesture::Pending
-            && r.contains(self.state.start)
-            && r.contains(self.state.position)
+            && self.can_touch(r)
+            && r.contains(self.state.position);
+        self.consumed |= tapped;
+        tapped
     }
 
     /// Lays `count` items out in as many columns as fit, each at least
@@ -230,23 +446,42 @@ impl<'a> Ui<'a> {
         if count == 0 {
             return;
         }
+        self.ensure_content();
         let fit = ((self.width + GAP) / (min_width + GAP)).floor() as usize;
         let columns = fit.clamp(1, count);
-        let (x, width) = (self.x, self.width);
-        let cell = (width - GAP * (columns - 1) as f32) / columns as f32;
+        let widths = vec![0.0; columns];
         for row in 0..count.div_ceil(columns) {
-            let top = self.y;
-            let mut bottom = top;
-            for column in 0..columns.min(count - row * columns) {
-                self.x = x + column as f32 * (cell + GAP);
-                self.width = cell;
-                self.y = top;
-                item(self, row * columns + column);
-                bottom = bottom.max(self.y);
-            }
-            self.y = bottom;
+            let first = row * columns;
+            self.columns(&widths, |ui, column| {
+                if first + column < count {
+                    item(ui, first + column);
+                }
+            });
+        }
+    }
+
+    /// Places widgets side by side. Each entry of `widths` is a column in dp,
+    /// with 0 meaning an equal share of what is left.
+    pub fn columns(&mut self, widths: &[f32], mut item: impl FnMut(&mut Ui, usize)) {
+        self.ensure_content();
+        let (x, width, top) = (self.x, self.width, self.y);
+        let fixed: f32 = widths.iter().sum();
+        let flexible = widths.iter().filter(|&&w| w == 0.0).count().max(1);
+        let gaps = GAP * widths.len().saturating_sub(1) as f32;
+        let share = ((width - fixed - gaps) / flexible as f32).max(0.0);
+        let outer = Rect::new(x, top, width, 0.0);
+        let (mut at, mut bottom) = (x, top);
+        for (i, &w) in widths.iter().enumerate() {
+            let w = if w == 0.0 { share } else { w };
+            self.x = self.mirror(outer, at, w);
+            self.width = w;
+            self.y = top;
+            item(self, i);
+            bottom = bottom.max(self.y);
+            at += w + GAP;
         }
         self.x = x;
         self.width = width;
+        self.y = bottom;
     }
 }

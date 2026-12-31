@@ -66,6 +66,7 @@ extern "C" {
     pub fn AConfiguration_delete(config: *mut AConfiguration);
     pub fn AConfiguration_fromAssetManager(out: *mut AConfiguration, assets: *mut AAssetManager);
     pub fn AConfiguration_getDensity(config: *mut AConfiguration) -> i32;
+    pub fn AConfiguration_getLanguage(config: *mut AConfiguration, out: *mut c_char);
     pub fn AConfiguration_getUiModeNight(config: *mut AConfiguration) -> i32;
 
     pub fn ANativeWindow_getWidth(window: *mut ANativeWindow) -> i32;
