@@ -724,6 +724,7 @@ name = "randroid-capi"
 version = "0.1.0"
 dependencies = [
  "randroid",
+ "randroid-gles",
  "randroid-ui",
 ]
 

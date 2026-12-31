@@ -235,9 +235,12 @@ void randroid_main(rd_app *app) {
 randroid pack --name demo --permission vibrate --release --run main.c
 ```
 
-[`randroid.h`](crates/randroid-capi/include/randroid.h) covers drawing, touch,
-the main GUI widgets, permissions, battery, storage and HTTP. Bluetooth,
-location, notifications, images and some widgets are Rust only so far.
+[`randroid.h`](crates/randroid-capi/include/randroid.h) covers what the Rust
+crates offer: drawing, every kind of input and gesture, the whole GUI and its
+theme, the keyboard, text and images, OpenGL ES, permissions, location,
+notifications, battery, vibration, network, HTTP, Bluetooth serial, storage and
+threads. There is no Vulkan wrapper; use `rd_with_window` to get the
+`ANativeWindow*` and load Vulkan yourself.
 
 Sources are compiled with `clang` (set `CC` or `CXX` to change it), without
 system headers. To bring your own `ANativeActivity_onCreate` instead, add
@@ -263,8 +266,7 @@ app.capture_back(true);                   // back arrives as Key::Back instead
 ```
 
 With `randroid-ui`, read the frame's events from `ui.events()`; a mouse wheel
-scrolls by itself. The C API has touch only.
-
+scrolls by itself. 
 ## Icon, export and release signing
 
 ```toml
@@ -298,7 +300,7 @@ Android only updates an app signed with the same key.
 - Android 8.0 and newer; arm64 and x86_64 only.
 - The GUI has no icon set, nested scrolling or accessibility support.
 - Text fields are single line, with no selection or copy and paste.
-- No gamepad, audio, camera or sensor helpers.
+- No audio or camera helpers.
 - No Bluetooth LE or scanning for new devices (both need Java callback classes).
 - HTTP responses arrive whole, up to 32 MB; no streaming or WebSockets.
 - One bitmap app icon (no adaptive icon), no other resources, no Play Store (AAB)

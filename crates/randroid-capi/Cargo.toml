@@ -11,3 +11,4 @@ crate-type = ["staticlib"]
 [target.'cfg(target_os = "android")'.dependencies]
 randroid = { path = "../randroid" }
 randroid-ui = { path = "../randroid-ui" }
+randroid-gles = { path = "../randroid-gles" }
