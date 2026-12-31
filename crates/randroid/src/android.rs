@@ -99,6 +99,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Handle given to the app's entry function.
+#[derive(Clone)]
 pub struct App(Arc<Shared>);
 
 impl App {

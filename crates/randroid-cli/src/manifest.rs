@@ -10,6 +10,8 @@ pub struct App {
     pub debuggable: bool,
     /// Full permission names.
     pub permissions: Vec<String>,
+    /// Allows unencrypted `http://`.
+    pub cleartext: bool,
 }
 
 fn android(id: u32, name: &'static str, value: Value) -> Attr {
@@ -63,6 +65,7 @@ pub fn build(app: &App) -> Vec<u8> {
             android(0x0101_000c, "hasCode", Value::Bool(false)),
             android(0x0101_000f, "debuggable", Value::Bool(app.debuggable)),
             android(0x0101_04ea, "extractNativeLibs", Value::Bool(false)),
+            android(0x0101_04ec, "usesCleartextTraffic", Value::Bool(app.cleartext)),
         ],
         vec![activity],
     );

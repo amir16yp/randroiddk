@@ -8,14 +8,14 @@ use jni::{
     JNIEnv,
 };
 
-fn service<'a>(env: &mut JNIEnv<'a>, activity: &JObject, name: &str) -> Result<JObject<'a>> {
+pub(crate) fn service<'a>(env: &mut JNIEnv<'a>, activity: &JObject, name: &str) -> Result<JObject<'a>> {
     let name = env.new_string(name)?;
     env.call_method(activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[JValue::Object(&name)])?
         .l()
 }
 
 impl App {
-    fn with_permission<T>(&self, name: &str, run: impl FnOnce() -> Option<T>) -> Access<T> {
+    pub(crate) fn with_permission<T>(&self, name: &str, run: impl FnOnce() -> Option<T>) -> Access<T> {
         match self.permission(name) {
             PermissionState::Granted => run().map_or(Access::Unavailable, Access::Ready),
             PermissionState::NotAsked => {

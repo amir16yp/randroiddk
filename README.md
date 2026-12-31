@@ -121,6 +121,48 @@ app.vibrate(80);
 For anything else use `app.request_permission(name)` and `app.permission(name)`.
 `location` returns the system's most recent fix, so check `age_seconds`.
 
+## Network and Bluetooth
+
+```rust
+let pending = app.get("https://example.com");           // returns at once
+if let Some(Ok(response)) = pending.take() { /* response.status, response.text() */ }
+
+use randroid::Request;
+app.http(Request::post(url).header("Authorization", token).json(body));
+let work = app.spawn(|| slow_thing());                  // any blocking work
+```
+
+A `Pending` can be polled each frame with `take` or `.await`ed. HTTPS goes
+through the system, so it uses the phone's certificates.
+
+| Call | Needs in `permissions` |
+|---|---|
+| `get`, `http`, and `std::net` sockets | `internet` |
+| `network()`: Wi-Fi or cellular, metered, VPN | `network` |
+| `bluetooth_devices()`, `bluetooth_connect(address)` | `bluetooth` |
+| `open_url(url)`, `share(text)` | nothing |
+
+Plain `http://` is blocked unless you set `cleartext = true` under
+`[package.metadata.randroid]`.
+
+`bluetooth_connect` opens a serial (RFCOMM) link to an already paired device,
+with `write` and a blocking `read`. Call `read` inside `app.spawn`.
+
+## Saving data
+
+```rust
+let mut settings = app.store("settings");
+let score: u32 = settings.get_or("score", 0);
+settings.set("score", score + 1);        // written at once, only if changed
+
+app.save("level.bin", &bytes)?;          // whole files
+let bytes = app.load("level.bin");       // None if there is none
+```
+
+`app.data_dir()` and `app.cache_dir()` give the folders for `std::fs`. The data
+is private to the app but not encrypted, and Android may include it in its
+cloud backup.
+
 ## Start
 
 ```bash
@@ -179,6 +221,8 @@ Android only updates an app signed with the same key.
 - The GUI has no icon set, nested scrolling or accessibility support.
 - Text fields are single line, with no selection or copy and paste.
 - No gamepad, audio, camera or sensor helpers.
+- No Bluetooth LE or scanning for new devices (both need Java callback classes).
+- HTTP responses arrive whole, up to 32 MB; no streaming or WebSockets.
 - No app icons or other resources, no Play Store (AAB) output.
 - Apps draw under the system bars; `App::metrics` reports the insets, which the
   GUI applies for you.

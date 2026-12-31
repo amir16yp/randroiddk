@@ -1,7 +1,7 @@
 //! A chat layout: server rail, channel sidebar, top bar, messages and a
 //! composer. On a phone the sidebars fold into a drawer.
 
-use randroid::{Access, App};
+use randroid::{Access, App, Pending, Response};
 use randroid_ui::{Color, Image, Ui};
 
 randroid::main!(run);
@@ -27,6 +27,7 @@ fn run(app: &App) {
     let mut draft = String::new();
     let mut status = String::from("Nothing asked yet.");
     let mut waiting = None;
+    let mut online = Online::default();
     let mut history = [
         vec![
             message("Ada", 210.0, "Every script works: English, Ελληνικά, Русский, हिन्दी, ไทย, 中文, 日本語, 한국어."),
@@ -70,6 +71,7 @@ fn run(app: &App) {
 
         if channel == 2 {
             device(ui, app, &mut status, &mut waiting);
+            online.show(ui, app);
             return;
         }
         ui.bottom_panel("composer", |ui| {
@@ -143,6 +145,50 @@ fn device(ui: &mut Ui, app: &App, status: &mut String, waiting: &mut Option<Requ
             Request::Notify => "notify answered",
         });
         *waiting = None;
+    }
+}
+
+#[derive(Default)]
+struct Online {
+    request: Option<Pending<Result<Response, String>>>,
+    answer: String,
+    devices: String,
+    asking_bluetooth: bool,
+}
+
+impl Online {
+    fn show(&mut self, ui: &mut Ui, app: &App) {
+        if let Some(result) = self.request.as_ref().and_then(|r| r.take()) {
+            self.answer = match result {
+                Ok(r) => format!("{} · {} bytes · {}", r.status, r.body.len(), r.header("content-type").unwrap_or("?")),
+                Err(error) => error,
+            };
+            randroid::log(&format!("fetch: {}", self.answer));
+            self.request = None;
+        }
+        ui.card(|ui| {
+            ui.heading("Online");
+            if let Access::Ready(n) = app.network() {
+                ui.label(&format!("{:?}{}", n.kind, if n.metered { ", metered" } else { "" }));
+            }
+            if self.request.is_some() {
+                ui.spinner();
+            } else if ui.button("Fetch example.com") {
+                self.request = Some(app.get("https://example.com"));
+            }
+            ui.label(&self.answer);
+            if ui.button_secondary("Paired Bluetooth devices") {
+                self.asking_bluetooth = true;
+            }
+            ui.label(&self.devices);
+        });
+        if self.asking_bluetooth {
+            self.devices = match app.bluetooth_devices() {
+                Access::Ready(list) => list.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", "),
+                other => other.map_to_message().unwrap_or("Waiting for permission…").into(),
+            };
+            self.asking_bluetooth = app.permission("bluetooth") == randroid::PermissionState::Pending;
+        }
     }
 }
 

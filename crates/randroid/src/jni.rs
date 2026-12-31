@@ -51,6 +51,27 @@ impl Java {
         result.ok()
     }
 
+    /// As [`Java::with`], reporting the Java exception as text.
+    pub(crate) fn try_with<T>(
+        &self,
+        f: impl FnOnce(&mut JNIEnv, &JObject) -> Result<T>,
+    ) -> std::result::Result<T, String> {
+        let text = |e: jni::errors::Error| e.to_string();
+        let mut env = self.vm.attach_current_thread_permanently().map_err(text)?;
+        let result = env.with_local_frame(32, |env| f(env, self.activity.as_obj()));
+        if env.exception_check().unwrap_or(false) {
+            let described = env.with_local_frame(4, |env| {
+                let thrown = env.exception_occurred()?;
+                env.exception_clear()?;
+                let message = env.call_method(&thrown, "toString", "()Ljava/lang/String;", &[])?.l()?;
+                Ok::<String, jni::errors::Error>(env.get_string(&JString::from(message))?.into())
+            });
+            let _ = env.exception_clear();
+            return Err(described.unwrap_or_else(|e| e.to_string()));
+        }
+        result.map_err(text)
+    }
+
     fn decor<'a>(env: &mut JNIEnv<'a>, activity: &JObject) -> Result<JObject<'a>> {
         let window = env.call_method(activity, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
         env.call_method(&window, "getDecorView", format!("(){VIEW}"), &[])?.l()

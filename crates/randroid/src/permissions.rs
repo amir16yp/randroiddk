@@ -22,6 +22,7 @@ pub fn permission_names(name: &str) -> Vec<String> {
         "notifications" => &["POST_NOTIFICATIONS"],
         "contacts" => &["READ_CONTACTS"],
         "photos" => &["READ_MEDIA_IMAGES"],
+        "network" => &["ACCESS_NETWORK_STATE"],
         "bluetooth" => &["BLUETOOTH_CONNECT"],
         // Precise location may not be requested without approximate.
         "location" => &["ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"],

@@ -7,14 +7,24 @@ extern crate unwinding;
 mod frame;
 pub use frame::{rgb, Frame};
 mod input;
+mod net;
+pub use net::{BluetoothDevice, Network, NetworkKind, Pending, Request, Response};
 pub use input::{byte_index, utf16_index, InputKind, TextInput};
 mod permissions;
+mod storage;
+pub use storage::Store;
 pub use permissions::{permission_names, PermissionState};
 
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]
+mod connect;
+#[cfg(target_os = "android")]
+pub use connect::BluetoothSocket;
+#[cfg(target_os = "android")]
 mod device;
+#[cfg(target_os = "android")]
+mod files;
 #[cfg(target_os = "android")]
 mod jni;
 #[cfg(target_os = "android")]

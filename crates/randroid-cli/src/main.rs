@@ -183,6 +183,7 @@ fn project() -> Result<(manifest::App, PathBuf)> {
             .filter_map(Value::as_str)
             .flat_map(randroid::permission_names)
             .collect(),
+        cleartext: cfg["cleartext"].as_bool().unwrap_or(false),
         lib_name,
     };
     let target = PathBuf::from(meta["target_directory"].as_str().context("no target directory")?);
@@ -229,6 +230,7 @@ fn pack(o: &Options) -> Result<()> {
         version_name: "0.1.0".into(),
         debuggable: !o.release,
         permissions: Vec::new(),
+        cleartext: false,
         lib_name: name.clone(),
     };
     package_apk(&app, &[(abi, so)], &work.join(format!("{name}.apk")))

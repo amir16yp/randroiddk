@@ -6,13 +6,22 @@ use randroid_ui::{Color, Motion, Transition, Ui};
 randroid::main!(run);
 
 fn run(app: &App) {
-    let mut taps = 0;
-    let mut sound = true;
-    let mut volume = 0.6;
-    let mut hue = 235.0;
+    // Kept between runs.
+    let mut saved = app.store("settings");
+    let mut taps = saved.get_or("taps", 0);
+    let mut sound = saved.get_or("sound", true);
+    let mut volume = saved.get_or("volume", 0.6);
+    let mut hue = saved.get_or("hue", 235.0);
     let mut page = 0;
     let mut extras = Extras::default();
+    extras.motion = saved.get_or("motion", extras.motion).min(MOTIONS.len() - 1);
     randroid_ui::run(app, |ui| {
+        // Writes only when something has changed.
+        saved.set("taps", taps);
+        saved.set("sound", sound);
+        saved.set("volume", volume);
+        saved.set("hue", hue);
+        saved.set("motion", extras.motion);
         // The theme starts fresh each frame, so overrides go first.
         let lightness = if ui.is_dark() { 0.74 } else { 0.56 };
         ui.theme.accent = Color::hsl(hue, 0.9, lightness);
