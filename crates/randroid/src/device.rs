@@ -1,7 +1,7 @@
 //! Things behind a permission, each as one call: it asks the user when it has
 //! to and tells you where that stands. Call again on a later frame.
 
-use crate::{Access, App, Location, PermissionState};
+use crate::{Access, App, Battery, Location, PermissionState};
 use jni::{
     errors::Result,
     objects::{JObject, JValue},
@@ -67,6 +67,19 @@ impl App {
                     Ok(best)
                 })
                 .flatten()
+        })
+    }
+
+    /// Charge level and power state. Needs no permission.
+    pub fn battery(&self) -> Option<Battery> {
+        self.java().with(|env, activity| {
+            let battery = service(env, activity, "batterymanager")?;
+            // BATTERY_PROPERTY_CAPACITY
+            let percent = env.call_method(&battery, "getIntProperty", "(I)I", &[JValue::Int(4)])?.i()?;
+            let charging = env.call_method(&battery, "isCharging", "()Z", &[])?.z()?;
+            let power = service(env, activity, "power")?;
+            let saver = env.call_method(&power, "isPowerSaveMode", "()Z", &[])?.z()?;
+            Ok(Battery { percent: percent.clamp(0, 100) as u8, charging, saver })
         })
     }
 

@@ -54,6 +54,13 @@ impl Ui<'_> {
             return;
         }
         let open = self.drawer_was_open;
+        let dragging = self.state.gesture == Gesture::Sliding && !self.state.released && !self.state.slider_used;
+        if first && dragging && !self.state.modal {
+            let sign = if self.rtl { -1.0 } else { 1.0 };
+            let travel = (self.state.position.0 - self.state.start.0) * sign;
+            let total = self.state.sidebars_width.min(self.screen.0 - PEEK).max(1.0);
+            self.hold("drawer", (f32::from(u8::from(open)) + travel / total).clamp(0.0, 1.0));
+        }
         let shown = self.spring("drawer", 0.0, if open { 1.0 } else { 0.0 });
         if !open && shown <= 0.001 {
             return;

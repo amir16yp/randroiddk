@@ -2,7 +2,7 @@
 //! composer. On a phone the sidebars fold into a drawer.
 
 use randroid::{Access, App, Pending, Response};
-use randroid_ui::{Color, Image, Ui};
+use randroid_ui::{Color, Image, Motion, Transition, Ui};
 
 randroid::main!(run);
 
@@ -40,6 +40,7 @@ fn run(app: &App) {
     ];
 
     randroid_ui::run(app, |ui| {
+        ui.set_motion(Motion::Smooth);
         ui.sidebar("servers", 72.0, |ui| {
             for (i, name) in SERVERS.iter().enumerate() {
                 let color = Color::hsl(i as f32 * 110.0 + 230.0, 0.6, 0.55);
@@ -70,8 +71,10 @@ fn run(app: &App) {
         ui.top_bar(&format!("# {}", CHANNELS[channel]));
 
         if channel == 2 {
-            device(ui, app, &mut status, &mut waiting);
-            online.show(ui, app);
+            ui.appear("device", Transition::SlideSide, |ui| {
+                device(ui, app, &mut status, &mut waiting);
+                online.show(ui, app);
+            });
             return;
         }
         ui.bottom_panel("composer", |ui| {
@@ -90,12 +93,15 @@ fn run(app: &App) {
             });
         });
         ui.stick_to_bottom();
-        for m in &history[channel] {
-            ui.message(m.sender, Color::hsl(m.hue, 0.6, 0.55), None, &m.text);
-            if m.picture {
-                ui.image(&sunset);
+        // A new name each channel, so switching replays it.
+        ui.appear(&format!("channel/{channel}"), Transition::SlideSide, |ui| {
+            for m in &history[channel] {
+                ui.message(m.sender, Color::hsl(m.hue, 0.6, 0.55), None, &m.text);
+                if m.picture {
+                    ui.image(&sunset);
+                }
             }
-        }
+        });
     });
 }
 
@@ -110,6 +116,12 @@ fn device(ui: &mut Ui, app: &App, status: &mut String, waiting: &mut Option<Requ
     ui.card(|ui| {
         ui.heading("Device");
         ui.label(status);
+        if let Some(b) = app.battery() {
+            let charging = if b.charging { ", charging" } else { "" };
+            let saver = if b.saver { ", battery saver" } else { "" };
+            ui.label(&format!("Battery {}%{charging}{saver}", b.percent));
+            ui.progress(f32::from(b.percent) / 100.0);
+        }
         if ui.button("Where am I?") {
             *waiting = Some(Request::Location);
         }

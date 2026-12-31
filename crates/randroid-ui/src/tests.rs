@@ -212,3 +212,23 @@ fn dropdown_opens_and_picks() {
     assert!(frame(&tap(100.0, 20.0 + 48.0 + 12.0 + 44.0 + 12.0 + 20.0), &mut choice));
     assert_eq!(choice, 1);
 }
+
+#[test]
+fn drawer_follows_the_finger_when_motion_is_on() {
+    let mut state = UiState::default();
+    let mut frame = |events: &[Event]| {
+        let mut ui = Ui::new(&mut state, &Mono, input(400.0), events);
+        ui.set_motion(crate::Motion::Smooth);
+        ui.sidebar("s", 200.0, |ui| ui.heading("menu"));
+        ui.label("content");
+        ui.finish().into_iter().find_map(|d| match d {
+            crate::Draw::Text { x, text, .. } if text == "menu" => Some(x),
+            _ => None,
+        })
+    };
+    frame(&[]);
+    assert_eq!(frame(&[]), None);
+    let half = frame(&[touch(Touch::Down, 100.0, 400.0), touch(Touch::Move, 200.0, 400.0)]);
+    let more = frame(&[touch(Touch::Move, 250.0, 400.0)]);
+    assert!(half.unwrap() < more.unwrap() && more.unwrap() < 10.0, "{half:?} {more:?}");
+}

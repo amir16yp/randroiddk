@@ -66,7 +66,13 @@ ui.theme.accent = randroid_ui::Color::hsl(160.0, 0.7, 0.45);
 ### Animation
 
 Off unless you ask for it: `ui.set_motion(Motion::Smooth)`, or `Snappy`,
-`Bouncy`, `Gentle`. Widgets and the drawer then animate by themselves.
+`Bouncy`, `Gentle`. Widgets and the drawer then animate by themselves, and the
+drawer follows your finger. To animate a screen change, give each screen its own
+`appear` name, so switching replays it:
+
+```rust
+ui.appear(&format!("channel/{channel}"), Transition::SlideSide, |ui| { /* ... */ });
+```
 
 ```rust
 ui.appear("news", Transition::SlideUp, |ui| ui.label("Fresh"));  // also Fade, SlideDown, SlideSide
@@ -116,6 +122,7 @@ These calls ask the user when needed and return `Ready`, `Asking`, `Denied` or
 if let randroid::Access::Ready(at) = app.location() { /* at.latitude, at.longitude */ }
 app.notify("Title", "Body");
 app.vibrate(80);
+let battery = app.battery();   // percent, charging, saver; no permission
 ```
 
 For anything else use `app.request_permission(name)` and `app.permission(name)`.

@@ -89,6 +89,16 @@ pub struct Location {
     pub age_seconds: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Battery {
+    /// 0 to 100.
+    pub percent: u8,
+    /// Plugged in and filling.
+    pub charging: bool,
+    /// The user asked apps to use less; drop frame rate and background work.
+    pub saver: bool,
+}
+
 /// Declares the app's entry point. The function runs on its own thread and
 /// should return once [`App::running`] is false.
 ///

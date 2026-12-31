@@ -105,6 +105,14 @@ impl Ui<'_> {
         s.value
     }
 
+    /// Puts an animated value where the finger has it, to carry on from there.
+    pub(crate) fn hold(&mut self, id: &str, value: f32) {
+        if self.state.motion != Motion::Off {
+            let seen = self.state.frame;
+            self.state.springs.insert(id.to_owned(), Spring { value, velocity: 0.0, seen });
+        }
+    }
+
     /// A name for this widget's animation that survives scrolling. Widgets
     /// with the same label are told apart by their order.
     pub(crate) fn key(&mut self, kind: &str, label: &str) -> String {

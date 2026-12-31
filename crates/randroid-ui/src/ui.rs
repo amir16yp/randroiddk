@@ -119,6 +119,8 @@ pub struct UiState {
     pub(crate) heights: HashMap<String, f32>,
     pub(crate) sidebars_width: f32,
     pub(crate) drawer_open: bool,
+    /// A sideways drag last frame belonged to a slider.
+    pub(crate) slider_used: bool,
     pub(crate) focus: Option<Focus>,
     /// Set by the host before each frame while a field has focus.
     pub keyboard: Option<TextInput>,
@@ -362,6 +364,7 @@ impl<'a> Ui<'a> {
         self.draws.append(&mut self.top);
         self.finish_toast();
         self.state.modal = self.modal_next;
+        self.state.slider_used = self.slider_used;
         let frame = self.state.frame;
         self.state.springs.retain(|_, s| s.seen == frame);
         self.draws
