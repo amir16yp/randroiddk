@@ -2,9 +2,25 @@
 
 Build native Android apps and games in Rust or LLVM without the Android SDK or
 NDK. Includes APK packaging and signing, its own adb client, OpenGL ES and Vulkan
-support, and a responsive GUI library with text input, images and every script.
+support, a responsive GUI library with text input, images and every script,
+touch, keyboard, gamepad and sensor input, and on-screen game controls. Apps can
+be written in Rust, C, C++ or anything else built on LLVM.
 
 You need a Rust toolchain and an Android device.
+
+[Start](#start) ·
+[Windows kit](#windows-kit) ·
+[Commands](#commands) ·
+[GUI](#gui) ·
+[Input](#input) ·
+[On-screen game controls](#on-screen-game-controls) ·
+[Permissions](#permissions) ·
+[Network and Bluetooth](#network-and-bluetooth) ·
+[Saving data](#saving-data) ·
+[C, C++ and LLVM](#c-c-and-llvm) ·
+[Icon, export and release signing](#icon-export-and-release-signing) ·
+[Keys](#keys) ·
+[Limits](#limits)
 
 ## What replaces what
 
@@ -22,14 +38,58 @@ You need a Rust toolchain and an Android device.
 
 | Crate | What it gives you |
 |---|---|
-| `randroid` | lifecycle, touch, software drawing, screen metrics, keyboard, text, permissions, location, notifications, vibration |
+| `randroid` | lifecycle, input and gestures, game controls, software drawing, text, permissions, device features, network, storage |
 | `randroid-gles` | OpenGL ES 3.0 through [`glow`](https://docs.rs/glow) |
 | `randroid-vk` | Vulkan device and swapchain through [`ash`](https://docs.rs/ash) |
+| `randroid-cli` | the `randroid` tool: new, build, run, export, pack |
+| `randroid-adb` | `radb`, and adb as a library |
 | `randroid-capi` | a C header over the runtime and GUI, for any LLVM language |
 | `randroid-ui` | responsive widgets with light and dark themes, drawn with OpenGL ES |
 
 Demos are in `examples/`: `bounce`, `gles-triangle`, `vulkan-triangle`,
-`showcase` (widgets) and `chat` (panels, text input, images, RTL, permissions).
+`showcase` (widgets and input), `chat` (panels, text input, images, RTL,
+permissions, an icon), `controls` (on-screen game controls) and `c-demo` (plain C).
+
+## Start
+
+```bash
+rustup target add aarch64-linux-android
+```
+
+```bash
+cargo install --path crates/randroid-cli
+```
+
+On the phone, enable Developer options, then USB debugging. Then:
+
+```bash
+randroid new mygame
+```
+
+```bash
+cd mygame && randroid run
+```
+
+Tap **Allow** on the phone the first time.
+
+Projects made by `new` depend on the runtime crate in this checkout, so keep it
+where it is.
+
+## Windows kit
+
+The [windows-kit workflow](.github/workflows/windows-kit.yml) builds
+`randroid-windows-x64.zip`: `randroid`, `radb`, Rust, clang and the crates, for
+building arm64 apps with nothing else installed. Get it from the workflow run's
+artifacts, or from a release for `v*` tags. Unzip and read `START-HERE.txt`.
+
+## Commands
+
+- `randroid build [--release] [--abi arm64|x86_64]...`
+- `randroid run [--device <serial|host:port>]`
+- `randroid export [--key <file>] [--out <dir>]` and `randroid keygen <file>`
+- `randroid pack --name demo main.c lib.a` builds from C, C++ or LLVM output;
+  see below.
+- `radb devices | install | shell | logcat` (`cargo install --path crates/randroid-adb`)
 
 ## GUI
 
@@ -104,6 +164,47 @@ let logo = randroid_ui::Image::from_bytes(include_bytes!("logo.png").as_slice())
 ui.image(&logo);
 ```
 
+## Input
+
+```rust
+for event in app.events() {
+    // Event::Touch, Key { key, down, repeat }, Hover, Scroll
+}
+let walking = app.key_down(Key::Right);   // held
+let jump = app.key_pressed(Key::Space);   // once per press; also key_released
+let (x, y) = app.gamepad().left;          // also right stick, triggers, dpad
+for finger in app.fingers() {}            // position and pressure
+
+let mut gestures = Gestures::default();   // keep between frames
+gestures.update(&events, seconds, app.metrics().density); // Tap, LongPress, Swipe, Pinch
+
+app.use_motion_sensors(true);
+app.acceleration();                       // and app.rotation_rate()
+app.capture_back(true);                   // back arrives as Key::Back instead
+```
+
+With `randroid-ui`, read the frame's events from `ui.events()`; a mouse wheel
+scrolls by itself.
+
+## On-screen game controls
+
+```rust
+let mut controls = TouchControls::default();
+let stick = controls.floating_stick(Place::new(Corner::BottomLeft, 110.0, 110.0, 64.0));
+let jump = controls.button(Place::new(Corner::BottomRight, 80.0, 90.0, 38.0), "A");
+
+// every frame, with randroid-ui:
+ui.touch_controls(&mut controls);
+let (x, y) = controls.value(stick);
+if controls.pressed(jump) { /* ... */ }
+```
+
+There are sticks (fixed or floating), a d-pad and buttons, all usable at once.
+Without `randroid-ui`, call `controls.update(...)` yourself and draw
+`controls.shapes()` with GLES or Vulkan, or `controls.paint(frame, color)` in
+software. The C functions are `rd_controls_*`. See
+[`examples/controls`](examples/controls/src/lib.rs).
+
 ## Permissions
 
 List them in the app's `Cargo.toml`:
@@ -171,47 +272,6 @@ let bytes = app.load("level.bin");       // None if there is none
 is private to the app but not encrypted, and Android may include it in its
 cloud backup.
 
-## Windows kit
-
-The [windows-kit workflow](.github/workflows/windows-kit.yml) builds
-`randroid-windows-x64.zip`: `randroid`, `radb`, Rust, clang and the crates, for
-building arm64 apps with nothing else installed. Get it from the workflow run's
-artifacts, or from a release for `v*` tags. Unzip and read `START-HERE.txt`.
-
-## Start
-
-```bash
-rustup target add aarch64-linux-android
-```
-
-```bash
-cargo install --path crates/randroid-cli
-```
-
-On the phone, enable Developer options, then USB debugging. Then:
-
-```bash
-randroid new mygame
-```
-
-```bash
-cd mygame && randroid run
-```
-
-Tap **Allow** on the phone the first time.
-
-Projects made by `new` depend on the runtime crate in this checkout, so keep it
-where it is.
-
-## Commands
-
-- `randroid build [--release] [--abi arm64|x86_64]...`
-- `randroid run [--device <serial|host:port>]`
-- `randroid export [--key <file>] [--out <dir>]` and `randroid keygen <file>`
-- `randroid pack --name demo main.c lib.a` builds from C, C++ or LLVM output;
-  see below.
-- `radb devices | install | shell | logcat` (`cargo install --path crates/randroid-adb`)
-
 ## C, C++ and LLVM
 
 `pack` takes `.c`, `.cpp`, `.s`, `.ll` and `.bc` files, objects and static
@@ -246,46 +306,6 @@ Sources are compiled with `clang` (set `CC` or `CXX` to change it), without
 system headers. To bring your own `ANativeActivity_onCreate` instead, add
 `--bare`. Other languages can emit objects for `aarch64-linux-android` and
 declare the same functions. See [`examples/c-demo`](examples/c-demo/main.c).
-
-## Input
-
-```rust
-for event in app.events() {
-    // Event::Touch, Key { key, down, repeat }, Hover, Scroll
-}
-let walking = app.key_down(Key::Right);   // held
-let jump = app.key_pressed(Key::Space);   // once per press; also key_released
-let (x, y) = app.gamepad().left;          // also right stick, triggers, dpad
-for finger in app.fingers() {}            // position and pressure
-
-let mut gestures = Gestures::default();   // keep between frames
-gestures.update(&events, seconds, app.metrics().density); // Tap, LongPress, Swipe, Pinch
-
-app.use_motion_sensors(true);
-app.acceleration();                       // and app.rotation_rate()
-app.capture_back(true);                   // back arrives as Key::Back instead
-```
-
-With `randroid-ui`, read the frame's events from `ui.events()`; a mouse wheel
-scrolls by itself. 
-## On-screen game controls
-
-```rust
-let mut controls = TouchControls::default();
-let stick = controls.floating_stick(Place::new(Corner::BottomLeft, 110.0, 110.0, 64.0));
-let jump = controls.button(Place::new(Corner::BottomRight, 80.0, 90.0, 38.0), "A");
-
-// every frame, with randroid-ui:
-ui.touch_controls(&mut controls);
-let (x, y) = controls.value(stick);
-if controls.pressed(jump) { /* ... */ }
-```
-
-There are sticks (fixed or floating), a d-pad and buttons, all usable at once.
-Without `randroid-ui`, call `controls.update(...)` yourself and draw
-`controls.shapes()` with GLES or Vulkan, or `controls.paint(frame, color)` in
-software. The C functions are `rd_controls_*`. See
-[`examples/controls`](examples/controls/src/lib.rs).
 
 ## Icon, export and release signing
 
