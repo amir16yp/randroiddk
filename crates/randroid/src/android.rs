@@ -85,6 +85,11 @@ struct Shared {
 #[derive(Default)]
 struct Controls {
     keys: HashSet<Key>,
+    /// Edges since the last frame began, and those the current frame sees.
+    new_presses: HashSet<Key>,
+    new_releases: HashSet<Key>,
+    presses: HashSet<Key>,
+    releases: HashSet<Key>,
     pad: Gamepad,
     fingers: Vec<Finger>,
     sensors_wanted: bool,
@@ -133,6 +138,18 @@ impl App {
     /// True while a keyboard key or gamepad button is held.
     pub fn key_down(&self, key: Key) -> bool {
         lock(&self.0.controls).keys.contains(&key)
+    }
+
+    /// True if the key went down since the previous frame began, even if it is
+    /// already up again. It stays true for the whole frame. Frames are those of
+    /// [`App::with_window`], which [`App::draw`] and the GPU renderers use.
+    pub fn key_pressed(&self, key: Key) -> bool {
+        lock(&self.0.controls).presses.contains(&key)
+    }
+
+    /// As [`App::key_pressed`], for letting go.
+    pub fn key_released(&self, key: Key) -> bool {
+        lock(&self.0.controls).releases.contains(&key)
     }
 
     /// Sticks and triggers; all zero without a gamepad.
@@ -281,6 +298,11 @@ impl App {
     /// Lends the window to a GPU renderer. Returns `None` while nothing is
     /// visible. The window cannot be destroyed until `use_it` returns.
     pub fn with_window<R>(&self, use_it: impl FnOnce(&NativeWindow, &mut Attachment) -> R) -> Option<R> {
+        {
+            let mut controls = lock(&self.0.controls);
+            controls.presses = std::mem::take(&mut controls.new_presses);
+            controls.releases = std::mem::take(&mut controls.new_releases);
+        }
         if !self.0.resumed.load(Ordering::Acquire) {
             return None;
         }
@@ -382,6 +404,8 @@ unsafe extern "C" fn on_focus(a: *mut sys::ANativeActivity, focused: c_int) {
         // Releases that happen elsewhere are never reported here.
         let mut controls = lock(&state(a).shared.controls);
         controls.keys.clear();
+        controls.new_presses.clear();
+        controls.new_releases.clear();
         controls.fingers.clear();
         controls.pad = Gamepad::default();
     }
@@ -436,10 +460,13 @@ unsafe fn on_key(shared: &Shared, event: *mut sys::AInputEvent) -> bool {
     };
     {
         let mut controls = lock(&shared.controls);
+        // Repeats find the key already held, so they are not new presses.
         if down {
-            controls.keys.insert(key);
-        } else {
-            controls.keys.remove(&key);
+            if controls.keys.insert(key) {
+                controls.new_presses.insert(key);
+            }
+        } else if controls.keys.remove(&key) {
+            controls.new_releases.insert(key);
         }
     }
     push(shared, Event::Key { key, down, repeat: down && sys::AKeyEvent_getRepeatCount(event) > 0 });

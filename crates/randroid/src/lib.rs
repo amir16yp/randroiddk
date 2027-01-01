@@ -12,6 +12,8 @@ mod input;
 mod net;
 pub use net::{BluetoothDevice, Network, NetworkKind, Pending, Request, Response};
 pub use input::{byte_index, utf16_index, InputKind, TextInput};
+mod overlay;
+pub use overlay::{Control, Corner, Place, Shape, TouchControls};
 mod permissions;
 mod storage;
 pub use storage::Store;

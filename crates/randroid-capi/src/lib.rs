@@ -3,6 +3,7 @@
 //! Every pointer argument must be valid as the header describes it.
 #![cfg(target_os = "android")]
 
+mod controls;
 mod system;
 mod widgets;
 
@@ -231,6 +232,16 @@ pub unsafe extern "C" fn rd_key_down(app: *mut RdApp, key: c_int) -> bool {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn rd_key_pressed(app: *mut RdApp, key: c_int) -> bool {
+    key_from(key).is_some_and(|k| (*app).app.key_pressed(k))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rd_key_released(app: *mut RdApp, key: c_int) -> bool {
+    key_from(key).is_some_and(|k| (*app).app.key_released(k))
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn rd_gamepad(app: *mut RdApp, out: *mut RdGamepad) {
     let p = (*app).app.gamepad();
     out.write(RdGamepad([p.left.0, p.left.1, p.right.0, p.right.1, p.left_trigger, p.right_trigger, p.dpad.0, p.dpad.1]));
@@ -291,16 +302,7 @@ pub unsafe extern "C" fn rd_gestures_update(
     out: *mut RdGesture,
     max: usize,
 ) -> usize {
-    let events: &[RdEvent] = if count == 0 { &[] } else { std::slice::from_raw_parts(events, count) };
-    // Only touches matter to gestures.
-    let events: Vec<Event> = events
-        .iter()
-        .filter(|e| e.kind_of_event == 0)
-        .filter_map(|e| {
-            let kind = *TOUCHES.get(usize::try_from(e.kind).ok()?)?;
-            Some(Event::Touch { kind, id: e.id, x: e.x, y: e.y })
-        })
-        .collect();
+    let events = touches(events, count);
     let found = (*gestures).update(&events, seconds, density);
     let written = found.len().min(max);
     for (i, gesture) in found.into_iter().take(max).enumerate() {
@@ -446,4 +448,17 @@ pub unsafe extern "C" fn rd_response_header(
     let name = text(name);
     let found = (*request).headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(&name));
     found.map_or(-1, |(_, value)| string_out(value, buffer, size))
+}
+
+/// The touches in an array of C events, which is all that gestures and controls use.
+unsafe fn touches(events: *const RdEvent, count: usize) -> Vec<Event> {
+    let events: &[RdEvent] = if count == 0 { &[] } else { std::slice::from_raw_parts(events, count) };
+    events
+        .iter()
+        .filter(|e| e.kind_of_event == 0)
+        .filter_map(|e| {
+            let kind = *TOUCHES.get(usize::try_from(e.kind).ok()?)?;
+            Some(Event::Touch { kind, id: e.id, x: e.x, y: e.y })
+        })
+        .collect()
 }

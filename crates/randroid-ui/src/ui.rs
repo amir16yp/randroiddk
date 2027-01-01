@@ -220,7 +220,8 @@ impl UiState {
 /// Builds one frame.
 pub struct Ui<'a> {
     pub theme: Theme,
-    events: Vec<Event>,
+    pub(crate) events: Vec<Event>,
+    pub(crate) input: Input,
     pub(crate) state: &'a mut UiState,
     pub(crate) platform: &'a dyn Platform,
     pub(crate) draws: Vec<Draw>,
@@ -282,6 +283,7 @@ impl<'a> Ui<'a> {
         Ui {
             theme,
             events: events.to_vec(),
+            input,
             rtl: state.rtl.unwrap_or(input.rtl),
             platform,
             draws: Vec::new(),

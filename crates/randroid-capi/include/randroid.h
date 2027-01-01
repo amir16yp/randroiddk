@@ -27,6 +27,7 @@ typedef struct rd_ui rd_ui;
 typedef struct rd_frame rd_frame;
 typedef struct rd_request rd_request;
 typedef struct rd_gestures rd_gestures;
+typedef struct rd_controls rd_controls;
 typedef struct rd_gl rd_gl;
 typedef struct rd_task rd_task;
 typedef struct rd_store rd_store;
@@ -87,6 +88,9 @@ typedef struct {
 bool rd_next_event(rd_app *app, rd_event *out);
 
 bool rd_key_down(rd_app *app, int key);
+/* Went down or up since the previous frame began; true for that whole frame. */
+bool rd_key_pressed(rd_app *app, int key);
+bool rd_key_released(rd_app *app, int key);
 typedef struct {
     float left_x, left_y, right_x, right_y;
     float left_trigger, right_trigger;
@@ -156,6 +160,38 @@ bool rd_decode_image(rd_app *app, const void *data, size_t length, rd_bitmap *ou
 void rd_bitmap_free(rd_bitmap *bitmap);
 float rd_caret_x(rd_app *app, const char *text, uint32_t size, size_t index);
 size_t rd_index_at(rd_app *app, const char *text, uint32_t size, float x);
+
+/* ---- on-screen game controls ------------------------------------------- */
+
+enum { RD_TOP_LEFT, RD_TOP_RIGHT, RD_BOTTOM_LEFT, RD_BOTTOM_RIGHT };
+
+rd_controls *rd_controls_new(void);
+void rd_controls_free(rd_controls *controls);
+/* Each returns the control's id. Sizes are in dp: x and y go from the corner to
+ * the centre. A floating stick appears wherever the thumb lands on its half. */
+int rd_add_stick(rd_controls *controls, int corner, float x, float y, float radius, bool floating);
+int rd_add_dpad(rd_controls *controls, int corner, float x, float y, float radius);
+int rd_add_button(rd_controls *controls, int corner, float x, float y, float radius, const char *label);
+/* Call every frame with that frame's events; not needed with rd_ui_controls. */
+void rd_controls_update(rd_controls *controls, const rd_event *events, size_t count,
+                        int width, int height, const rd_metrics *metrics);
+/* Right and down are positive. */
+void rd_control_value(const rd_controls *controls, int id, float *x, float *y);
+bool rd_control_held(const rd_controls *controls, int id);
+bool rd_control_pressed(const rd_controls *controls, int id);
+bool rd_control_released(const rd_controls *controls, int id);
+void rd_controls_reset(rd_controls *controls);
+typedef struct {
+    float x, y, radius; /* window pixels */
+    bool solid, active;
+    char label[16];
+} rd_shape;
+/* What to draw, back to front. Returns how many there are. */
+size_t rd_controls_shapes(const rd_controls *controls, rd_shape *out, size_t max);
+/* For software drawing, without labels. */
+void rd_controls_paint(const rd_controls *controls, rd_frame *frame, uint32_t color);
+/* Under rd_run_ui: updates and draws the controls. */
+void rd_ui_controls(rd_ui *ui, rd_controls *controls);
 
 /* ---- GPU ---------------------------------------------------------------- */
 

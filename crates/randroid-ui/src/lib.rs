@@ -20,6 +20,7 @@ mod extra;
 mod field;
 mod image;
 mod motion;
+mod overlay;
 mod panels;
 mod theme;
 mod ui;

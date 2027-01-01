@@ -40,8 +40,8 @@ unsafe fn free<T: ?Sized>(pointer: *mut T) {
 
 #[repr(C)]
 pub struct RdMetrics {
-    density: f32,
-    insets: [c_int; 4],
+    pub(crate) density: f32,
+    pub(crate) insets: [c_int; 4],
     dark: bool,
     rtl: bool,
 }

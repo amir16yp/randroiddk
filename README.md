@@ -253,7 +253,8 @@ declare the same functions. See [`examples/c-demo`](examples/c-demo/main.c).
 for event in app.events() {
     // Event::Touch, Key { key, down, repeat }, Hover, Scroll
 }
-let jump = app.key_down(Key::Space) || app.key_down(Key::PadA);
+let walking = app.key_down(Key::Right);   // held
+let jump = app.key_pressed(Key::Space);   // once per press; also key_released
 let (x, y) = app.gamepad().left;          // also right stick, triggers, dpad
 for finger in app.fingers() {}            // position and pressure
 
@@ -267,6 +268,25 @@ app.capture_back(true);                   // back arrives as Key::Back instead
 
 With `randroid-ui`, read the frame's events from `ui.events()`; a mouse wheel
 scrolls by itself. 
+## On-screen game controls
+
+```rust
+let mut controls = TouchControls::default();
+let stick = controls.floating_stick(Place::new(Corner::BottomLeft, 110.0, 110.0, 64.0));
+let jump = controls.button(Place::new(Corner::BottomRight, 80.0, 90.0, 38.0), "A");
+
+// every frame, with randroid-ui:
+ui.touch_controls(&mut controls);
+let (x, y) = controls.value(stick);
+if controls.pressed(jump) { /* ... */ }
+```
+
+There are sticks (fixed or floating), a d-pad and buttons, all usable at once.
+Without `randroid-ui`, call `controls.update(...)` yourself and draw
+`controls.shapes()` with GLES or Vulkan, or `controls.paint(frame, color)` in
+software. The C functions are `rd_controls_*`. See
+[`examples/controls`](examples/controls/src/lib.rs).
+
 ## Icon, export and release signing
 
 ```toml
